@@ -1,8 +1,8 @@
 Changelog
 =========
 
-1.1.0 (Unreleased)
-------------------
+1.1.0 (December 15, 2026)
+--------------------------
 The module works in the spaces, with a notice period and the normal deletion
 of HumHub, as agreed with the reviewers of the Marketplace. Version 1.0.0 was
 never published: there is no upgrade path from it.
