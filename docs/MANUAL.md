@@ -20,7 +20,7 @@ trash, then the run of this module. The *Trash* tab and the preview show
 the date of the next one.
 
 Internally the trash of the module is a content state of its own (110),
-called *quarantine* in the code and in [DESIGN.md](DESIGN.md); HumHub's own
+called *quarantine* in the code and in `DESIGN.md`; HumHub's own
 deleted state (100) has no trash page and is purged at every daily run.
 
 ## Settings
@@ -82,7 +82,7 @@ Content deleted by users is not checked again: when its days in the trash
 are over it is handed to HumHub in every mode, because the user asked for the
 deletion (a report, for example, does not save it: nobody can see it while it
 is in the trash). To keep it, restore it from the *Trash* tab before then. See
-[CASES.md](CASES.md#3-the-quarantine) for every case.
+`CASES.md` for every case.
 
 ## Log
 
@@ -99,7 +99,7 @@ content, its comments and replies, likes, the files of the content and of its
 comments (database and storage, with their variants and versions),
 activities, notifications, mentions, follows, topic relations, reports and
 the search index entry. Details and limits in
-[CASES.md](CASES.md#4-deletion).
+`CASES.md`.
 
 ## Statistics and warnings
 
@@ -153,7 +153,7 @@ confirmation (use `--interactive=0` in scripts).
 - References written in other modules' own text columns are only found in
   the columns listed in `Module::$referenceColumns` (configurable).
 - The database does not shrink by itself after deletions; see
-  [DESIGN.md](DESIGN.md#space-reclaimed).
+  `DESIGN.md`.
 - Content still waiting in the trash of the module stays hidden without being deleted
   if the module folder is removed without disabling the module, or if the
   cron jobs stop.
@@ -163,7 +163,7 @@ confirmation (use `--interactive=0` in scripts).
   the module about it, rebuild the index with `php yii search/rebuild`.
 - Content whose record cannot be loaded is never handed to HumHub
   (status *Not handed to HumHub*). See
-  [CASES.md](CASES.md#6-life-of-the-module).
+  `CASES.md`.
 
 Every situation the module handles, and how each is verified, is listed in
-[CASES.md](CASES.md).
+`CASES.md`.

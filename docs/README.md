@@ -43,7 +43,7 @@ daily run with no way back. Many operators need the opposite on both sides:
 - Console commands for simulation, run, restore and status.
 - English, Italian, German, French, Spanish, Portuguese and Chinese (simplified).
 
-See [INSTALLATION.md](INSTALLATION.md), [MANUAL.md](MANUAL.md),
-[CASES.md](CASES.md) for what happens in every situation, and
-[DESIGN.md](DESIGN.md) for how deletion works in HumHub and why the module
+See `INSTALLATION.md`, `MANUAL.md`,
+`CASES.md` for what happens in every situation, and
+`DESIGN.md` for how deletion works in HumHub and why the module
 works this way.
