@@ -78,7 +78,7 @@ class RetentionServiceTest extends RetentionTestCase
     {
         $post = $this->oldPost();
         $this->service()->run();
-        RetentionItem::updateAll(['delete_after' => self::OLD]);
+        RetentionItem::updateAll(['delete_after' => self::OLD, 'notified_at' => self::OLD]);
 
         $counts = $this->service()->run();
 
@@ -359,7 +359,7 @@ class RetentionServiceTest extends RetentionTestCase
         $item = RetentionItem::findOne(['content_id' => $post->content->id]);
 
         foreach ([1 => 1, 2 => 2, 3 => 4, 4 => 8, 5 => 16, 6 => 30, 7 => 30] as $attempt => $days) {
-            RetentionItem::updateAll(['delete_after' => self::OLD], ['id' => $item->id]);
+            RetentionItem::updateAll(['delete_after' => self::OLD, 'notified_at' => self::OLD], ['id' => $item->id]);
             $this->service()->deleteItem(RetentionItem::findOne($item->id), $this->rule());
             $item = RetentionItem::findOne($item->id);
             $this->assertSame($attempt, (int)$item->attempts);
@@ -464,7 +464,7 @@ class RetentionServiceTest extends RetentionTestCase
     {
         $post = $this->oldPost();
         $this->service()->run();
-        RetentionItem::updateAll(['delete_after' => self::OLD]);
+        RetentionItem::updateAll(['delete_after' => self::OLD, 'notified_at' => self::OLD]);
         $this->assertNotNull($this->item($post)->notified_at);
 
         $form = new ConfigureForm($this->module());
@@ -548,7 +548,7 @@ class RetentionServiceTest extends RetentionTestCase
         $this->assertSame(0, $this->service()->simulate(1)['due']['count']);
 
         // Due before the next daily run.
-        RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', DailyRun::next() - 60)], ['id' => $item->id]);
+        RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', DailyRun::next() - 60), 'notified_at' => self::OLD], ['id' => $item->id]);
         $due = $this->service()->simulate(1)['due'];
         $this->assertSame(1, $due['count']);
         $this->assertGreaterThanOrEqual((int)$file->size, $due['size']);
@@ -570,7 +570,7 @@ class RetentionServiceTest extends RetentionTestCase
         // First run: listed. Second: deleted. Then HumHub purges it, and the
         // third run confirms it.
         $this->service()->run();
-        RetentionItem::updateAll(['delete_after' => self::OLD]);
+        RetentionItem::updateAll(['delete_after' => self::OLD, 'notified_at' => self::OLD]);
         $this->service()->run(RetentionRun::TRIGGER_CONSOLE);
         (new PurgeDeletedContents())->run();
         $this->service()->run();
@@ -608,6 +608,148 @@ class RetentionServiceTest extends RetentionTestCase
 
         $this->assertFalse(RetentionItem::find()->where(['content_id' => $released->content->id])->exists());
         $this->assertTrue(RetentionItem::find()->where(['content_id' => $saved->content->id])->exists());
+
+        // Once the content is gone the decision keeps nothing out: it goes
+        // like the rest of the log.
+        $id = $this->item($saved)->id;
+        RetentionItem::updateAll(['content_id' => null], ['id' => $id]);
+        $this->assertSame(1, $this->service()->purgeLog());
+        $this->assertNull(RetentionItem::findOne($id));
+    }
+
+    public function testFailedNotificationIsSentAgainAndDelaysTheDeletion(): void
+    {
+        $post = $this->oldPost();
+        $space = $this->space();
+        $this->listAll();
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        RetentionItem::updateAll(['delete_after' => self::OLD]);
+        Notification::deleteAll(['class' => ContentDue::class]);
+
+        // The notification system fails: nothing is marked, nothing deleted.
+        $broken = new class ($this->module()) extends RetentionService {
+            public static function adminQuery(Space $space): \yii\db\ActiveQuery
+            {
+                throw new \RuntimeException('Notifications broken');
+            }
+        };
+        $this->assertSame(0, $broken->notify($space));
+        $this->assertNull($this->item($post)->notified_at);
+        $this->assertSame(0, $this->service()->deleteDue($this->rule(), 10)['handed']);
+        $this->assertSame(Content::STATE_PUBLISHED, (int)Content::findOne($post->content->id)->state);
+
+        // The next run sends it, with the whole notice period from then.
+        $this->assertSame(1, $this->service()->notify($space));
+        $item = $this->item($post);
+        $this->assertNotNull($item->notified_at);
+        $this->assertGreaterThan(time() + 29 * 86400, strtotime($item->delete_after));
+        $this->assertTrue(Notification::find()->where(['class' => ContentDue::class])->exists());
+    }
+
+    public function testQueuedJobsDoNotRepeatTheDailyRun(): void
+    {
+        $this->oldPost();
+        (new \humhub\modules\contentRetention\jobs\RetentionRunJob())->run();
+        (new \humhub\modules\contentRetention\jobs\RetentionRunJob())->run();
+        $this->assertSame(1, (int)RetentionRun::find()->count());
+
+        // A run from the console does not count, an old run neither.
+        RetentionRun::updateAll(['started_at' => date('Y-m-d H:i:s', time() - 21 * 3600)]);
+        (new \humhub\modules\contentRetention\jobs\RetentionRunJob())->run();
+        $this->assertSame(2, (int)RetentionRun::find()->count());
+    }
+
+    /**
+     * The spaces of a run are found in one query; the answer must be the one
+     * of HumHub for each space, with every default state of the module.
+     */
+    public function testEnabledSpacesAreTheOnesOfHumHub(): void
+    {
+        $key = 'moduleManager.defaultState.Space';
+        $space3 = $this->space(3);
+        Yii::$app->db->createCommand()->insert('contentcontainer_module', [
+            'contentcontainer_id' => $space3->contentcontainer_id,
+            'module_id' => 'content-retention',
+            'module_state' => \humhub\modules\content\models\ContentContainerModuleState::STATE_DISABLED,
+        ])->execute();
+        try {
+            foreach ([null, 0, 1, 2, 3] as $state) {
+                if ($state === null) {
+                    $this->module()->settings->delete($key);
+                } else {
+                    $this->module()->settings->set($key, $state);
+                }
+                Yii::$app->runtimeCache->flush();
+                $expected = [];
+                foreach (Space::find()->orderBy(['id' => SORT_ASC])->all() as $space) {
+                    if ($this->module()->isEnabledIn($space)) {
+                        $expected[] = (int)$space->id;
+                    }
+                }
+                $found = array_map(static fn(Space $space) => (int)$space->id, iterator_to_array($this->module()->getEnabledSpaces(), false));
+                $this->assertSame($expected, $found, 'Default state ' . var_export($state, true));
+                $this->assertNotContains(3, $found);
+                if (in_array($state, [1, 2], true)) {
+                    $this->assertGreaterThan(2, count($found));
+                }
+            }
+        } finally {
+            $this->module()->settings->delete($key);
+            Yii::$app->runtimeCache->flush();
+        }
+    }
+
+    public function testErrorInOneSpaceDoesNotStopTheOthers(): void
+    {
+        $space3 = $this->space(3);
+        $this->enableIn($space3);
+        $this->oldPost('Old post of space 2');
+        $other = $this->oldPost('Old post of space 3', $space3);
+        $service = new class ($this->module()) extends RetentionService {
+            public function listCandidates(\humhub\modules\contentRetention\services\Rule $rule, int $limit, ?int $maxChecked = null): array
+            {
+                if ($rule->space->id === 2) {
+                    throw new \RuntimeException('Broken space');
+                }
+
+                return parent::listCandidates($rule, $limit, $maxChecked);
+            }
+        };
+
+        $counts = $service->run();
+
+        $this->assertSame(1, $counts['listed']);
+        $this->assertSame(RetentionItem::STATUS_DUE, $this->item($other)->status);
+        $run = RetentionRun::find()->orderBy(['id' => SORT_DESC])->one();
+        $this->assertStringContainsString('1 space(s) failed', $run->error);
+        $this->assertStringContainsString('Broken space', $run->error);
+    }
+
+    public function testChecksOfARunAreLimitedForAllTheSpacesTogether(): void
+    {
+        $space3 = $this->space(3);
+        $this->enableIn($space3);
+        $this->oldPost('Old post of space 2');
+        $this->oldPost('Old post of space 3', $space3);
+        $listed = fn(int $spaceId) => (int)RetentionItem::find()->where(['contentcontainer_id' => $this->space($spaceId)->contentcontainer_id])->count();
+        $this->module()->maxChecksPerRun = 1;
+        try {
+            // The first run uses its only check in space 2 and stops there.
+            $counts = $this->service()->run();
+            $this->assertSame(1, $counts['spaces']);
+            $this->assertSame(1, $counts['checked']);
+            $this->assertSame(1, $listed(2));
+            $this->assertSame(0, $listed(3));
+            $this->assertSame(2, (int)$this->module()->settings->get('resumeAfterSpace'));
+
+            // The next one goes on from space 3.
+            $counts = $this->service()->run();
+            $this->assertSame(1, $counts['checked']);
+            $this->assertSame(1, $listed(2));
+            $this->assertSame(1, $listed(3));
+        } finally {
+            $this->module()->maxChecksPerRun = 5000;
+        }
     }
 
     /**
@@ -692,7 +834,7 @@ class RetentionServiceTest extends RetentionTestCase
     private function makeDue(): void
     {
         $this->module()->settings->set('mode', Module::MODE_DELETE);
-        RetentionItem::updateAll(['delete_after' => self::OLD]);
+        RetentionItem::updateAll(['delete_after' => self::OLD, 'notified_at' => self::OLD]);
     }
 
     /** The newest item of a post. */

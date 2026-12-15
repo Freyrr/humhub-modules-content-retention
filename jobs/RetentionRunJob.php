@@ -24,7 +24,7 @@ class RetentionRunJob extends LongRunningActiveJob
     {
         try {
             $module = Yii::$app->getModule('content-retention');
-            if ($module instanceof Module) {
+            if ($module instanceof Module && !$module->ranRecently()) {
                 (new RetentionService($module))->run();
             }
         } catch (Throwable $e) {

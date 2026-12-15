@@ -13,6 +13,7 @@ never published: there is no upgrade path from it.
 - **Limits:** the system administrators set the defaults of the spaces and the limits they cannot go beyond (lowest and highest age, shortest notice period, content types); each space chooses its values within them.
 - **Activity** also counts likes (of the content and of its comments). Content edited, commented or liked during the notice period is kept.
 - Administration: tabs *Settings*, *Spaces*, *Log*, *Statistics*; the lists show no text of content.
+- **Robust runs:** content is deleted only after its notice was sent to the administrators of the space; an error in one space does not stop the others; a run checks at most 5000 content in all the spaces together and the next one goes on where it stopped; daily jobs left in a stuck queue do not repeat the run.
 - Fix: the text and the link of a content are shown only to administrators who may see it in HumHub, also in private spaces.
 - Fix: content linked from a private message (Mail module) or from a custom page made from a template is protected.
 - Chg: the texts of content are shown as plain text; readable names of content types; HumHub widgets, icons and confirmation dialogs; the script of the pages is an asset.

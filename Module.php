@@ -11,6 +11,7 @@ use humhub\modules\content\components\ContentContainerModule;
 use humhub\modules\content\components\ContentContainerModuleManager;
 use humhub\modules\content\models\ContentContainerModuleState;
 use humhub\modules\contentRetention\models\RetentionItem;
+use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\services\Rule;
 use humhub\modules\post\models\Post;
 use humhub\modules\space\models\Space;
@@ -113,6 +114,20 @@ class Module extends ContentContainerModule
 
     /** A run longer than this many minutes is shown as a warning. */
     public int $slowRunMinutes = 30;
+
+    /**
+     * At most this many content are checked by a run in all the spaces
+     * together (deletions and listing). When it is reached, the next run
+     * goes on from the space where this one stopped, so that on a platform
+     * with many spaces every space gets its turn.
+     */
+    public int $maxChecksPerRun = 5000;
+
+    /**
+     * A daily run queued less than this many hours after the last one is
+     * skipped (several jobs left in a queue that was stuck).
+     */
+    public int $minHoursBetweenRuns = 20;
 
     public function getMode(): string
     {
@@ -246,21 +261,44 @@ class Module extends ContentContainerModule
      */
     public function getEnabledSpaces(): iterable
     {
+        // The same answer as isEnabledIn(), in one query: the state stored
+        // for the space, or else the default state of the module.
+        $on = [ContentContainerModuleState::STATE_ENABLED, ContentContainerModuleState::STATE_FORCE_ENABLED];
+        $default = ContentContainerModuleManager::getDefaultState(Space::class, $this->id);
+        if ($default === ContentContainerModuleState::STATE_NOT_AVAILABLE) {
+            return;
+        }
         $query = Space::find()->where(['space.status' => Space::STATUS_ENABLED])->orderBy(['space.id' => SORT_ASC]);
-        $default = (int)ContentContainerModuleManager::getDefaultState(Space::class, $this->id);
-        if (!in_array($default, [ContentContainerModuleState::STATE_ENABLED, ContentContainerModuleState::STATE_FORCE_ENABLED], true)) {
+        if (in_array($default, $on, true)) {
+            // Every space but the ones that disabled the module.
+            $query->andWhere(['NOT IN', 'space.contentcontainer_id', (new Query())
+                ->select('contentcontainer_id')
+                ->from('contentcontainer_module')
+                ->where(['module_id' => $this->id])
+                ->andWhere(['NOT IN', 'module_state', $on])]);
+        } else {
             // Only the spaces that enabled the module themselves.
             $query->andWhere(['space.contentcontainer_id' => (new Query())
                 ->select('contentcontainer_id')
                 ->from('contentcontainer_module')
-                ->where(['module_id' => $this->id, 'module_state' => [ContentContainerModuleState::STATE_ENABLED, ContentContainerModuleState::STATE_FORCE_ENABLED]])]);
+                ->where(['module_id' => $this->id, 'module_state' => $on])]);
         }
         foreach ($query->each(100) as $space) {
-            /** @var Space $space */
-            if ($this->isEnabledIn($space)) {
-                yield $space;
-            }
+            yield $space;
         }
+    }
+
+    /**
+     * Whether a daily run was started less than Module::$minHoursBetweenRuns
+     * ago: a queue that was stuck for days must not run the work of every
+     * missed day at once.
+     */
+    public function ranRecently(): bool
+    {
+        return RetentionRun::find()
+            ->where(['trigger' => RetentionRun::TRIGGER_CRON])
+            ->andWhere(['>=', 'started_at', date('Y-m-d H:i:s', time() - $this->minHoursBetweenRuns * 3600)])
+            ->exists();
     }
 
     /**

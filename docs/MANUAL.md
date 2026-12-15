@@ -110,7 +110,8 @@ see it in HumHub.
 - **Log:** what happened to the listed content (kept by the space, kept by a
   check, deleted, purged by HumHub, restored after the deletion…), filtered
   by status. Finished entries are deleted after *Keep log entries for*; the
-  decisions of the spaces (kept, restored) stay.
+  decisions of the spaces (kept, restored) stay as long as their content
+  exists.
 - **Statistics:** totals per month, the reasons content was kept in the last
   30 runs, and every run with its counters. The history of the runs is kept
   two years (`Module::$runHistoryDays`).
@@ -147,6 +148,8 @@ Set in the configuration of the module (`common.php`):
 | `recheckDays` | 30 | Content kept by a check is checked again after this many days. Saving the settings checks again the content kept for a reason that depends on a changed setting (content types, archived content, protected topics). A check that failed with an error is tried again after 1, 2, 4… days, at most this many. |
 | `runHistoryDays` | 730 | Days the history of the runs is kept. |
 | `slowRunMinutes` | 30 | A run longer than this is shown as a warning. |
+| `maxChecksPerRun` | 5000 | Content checked by a run in all the spaces together. When it is reached, the next run goes on from the space where this one stopped. |
+| `minHoursBetweenRuns` | 20 | A daily job queued less than this many hours after the last daily run is skipped (jobs left in a queue that was stuck). |
 | `maxRetryDays` | 30 | Content that could not be deleted is tried again after 1, 2, 4… days, at most this many days apart. |
 | `referenceColumns` | see `Module.php` | Text columns searched for references. |
 | `structuralContentTypes` | see `Module.php` | Types that can never be chosen. |

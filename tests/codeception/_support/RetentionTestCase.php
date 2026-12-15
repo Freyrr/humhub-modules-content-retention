@@ -56,6 +56,7 @@ abstract class RetentionTestCase extends HumHubDbTestCase
         foreach (self::SETTINGS as $name) {
             $this->module()->settings->delete($name);
         }
+        $this->module()->settings->delete('resumeAfterSpace');
         foreach (Space::find()->all() as $space) {
             foreach (self::SPACE_SETTINGS as $name) {
                 $this->module()->settings->contentContainer($space)->delete($name);

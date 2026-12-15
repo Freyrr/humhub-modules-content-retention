@@ -27,7 +27,11 @@ ships Codeception and the HumHub test suite), installs the test database,
 enables the module and runs the suites. It also creates minimal tables of
 modules that are not part of the core (`report_content`, `gallery_gallery`,
 `message_entry`, `custom_pages_template_element_content`), with only the
-columns the checks read, so that those checks are tested too.
+columns the checks read, so that those checks are tested too. The names of
+those tables and columns come from the source of the modules; they were not
+verified on an installation with Mail, Gallery, Custom Pages and Report
+Content: a renamed table is skipped by the checks (`VetoCheckerTest::testMissingReferenceTablesAreSkipped`),
+so a reference there would not be found.
 
 The unit tests enable the module in space 2 of the HumHub fixtures, in the
 mode that lists.
@@ -135,7 +139,11 @@ for the HumHub Marketplace, without the development tools.
 5. **Notification.** After each run the administrators of each space with
    newly listed content get one `ContentDue` notification (web and e-mail,
    category *Content due for deletion*), with the number of content and, in
-   the mode that deletes, the first date. Items are marked `notified_at`.
+   the mode that deletes, the first date. Items are marked `notified_at`
+   only when the notification was sent: if it fails, the next run tries
+   again, and the notification that comes late gives the whole notice
+   period from then. Content the administrators were not told about is
+   never deleted.
 6. **Keeping.** A space administrator keeps an item (`saved`, with their
    id): the content is never listed again. *Allow again* turns it into
    `released`, and the rule may list it again with a new notice period.
@@ -165,7 +173,13 @@ administrators may have ignored a list that deleted nothing.
   content that is due. After three attempts the administration page warns.
 - A mutex prevents two runs at the same time; each run handles at most
   *Most content handled per space and daily run* items per space for the
-  listing and for the deletion.
+  listing and for the deletion, and checks at most `Module::$maxChecksPerRun`
+  content (5000) in all the spaces together. When that is reached, the next
+  run starts from the space after the one where this run stopped
+  (`resumeAfterSpace`), so that on a platform with hundreds of spaces the
+  first runs after the activation stay short and every space gets its turn.
+- An error in one space is logged and recorded in the run (*N space(s)
+  failed*, shown as a warning); the other spaces are handled anyway.
 - The log keeps the type, id, space, dates, outcome and size of the files,
   never the text of the content.
 - Every run is recorded in `content_retention_run` with its counters, the
@@ -291,17 +305,24 @@ elements) and in the cover of galleries.
 | Content that keeps failing | Tried again after 1, 2, 4, 8, 16, then every 30 days; warning after three attempts. | `testFailedContentWaitsLonger` |
 | The content row disappears while its item is open | The item is closed as *gone*, without `content_id`. | `testGoneContentLeavesNoContentId` |
 | Two runs at the same time | The second one does nothing (mutex). | Module code |
+| Many spaces, much old content (first run after the activation) | At most `Module::$maxChecksPerRun` checks per run in all the spaces; the next run goes on from where this one stopped. | `testChecksOfARunAreLimitedForAllTheSpacesTogether` |
+| An unexpected error in one space | Logged and shown as a failed run; the other spaces are handled. | `testErrorInOneSpaceDoesNotStopTheOthers` |
 
 ### 6. Life of the module
 
 | Case | What happens | Verified by |
 |---|---|---|
 | The module is disabled or uninstalled | Its tables are dropped. No content is ever in a state of the module, so nothing has to be put back. | Module code |
+| The notification system fails | The content is not marked as notified and not deleted; the next run notifies again, with the whole notice period from then. | `testFailedNotificationIsSentAgainAndDelaysTheDeletion` |
+| A space without administrators (its owner was deleted) | The notification has no recipient and counts as sent: the content is deleted after the notice period without anybody being told. Give the space an administrator to see its list. | Module code |
+| The notification system stays broken | Nothing is deleted and the list keeps growing; every failure is in the error log (category `content-retention`). | Module code |
+| Several daily jobs left in a queue that was stuck | The first one runs; the others are skipped while the last daily run is less than 20 hours old (`Module::$minHoursBetweenRuns`). | `testQueuedJobsDoNotRepeatTheDailyRun` |
+| *Always activated*, or a space that disabled the module | The spaces of a run are found with one query, with the same answer as HumHub for each space. | `testEnabledSpacesAreTheOnesOfHumHub` |
 | The cron jobs or the queue worker do not run | Nothing is listed or deleted; after two days the administration page warns. | `testWarningWhenARunIsSlowOrFailed`, `AdminAccessCest::testStatisticsAndWarningsAreShown` |
 | The cron jobs never worked since the installation | Warning two days after the first migration of the module. | `testWarningWhenTheModuleNeverRan` |
 | A run is slow or fails | Shown in the statistics; warning above 30 minutes or on an error. | `testWarningWhenARunIsSlowOrFailed` |
 | The cron job runs in one language, the administrator reads in another | Reasons and notes are stored in English and translated when shown. | `VetoCheckerTest::testReasonsAreShownInTheLanguageOfTheReader`, `testEveryStoredNoteIsTranslated` |
-| Old log entries | Deleted after *Keep log entries for*; the decisions of the spaces (kept, restored) stay. | `testOldLogEntriesAreDeletedButNotTheDecisionsOfTheSpaces` |
+| Old log entries | Deleted after *Keep log entries for*; the decisions of the spaces (kept, restored) stay while their content exists. | `testOldLogEntriesAreDeletedButNotTheDecisionsOfTheSpaces` |
 
 ### 7. What the deletion does not reach
 

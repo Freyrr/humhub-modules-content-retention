@@ -20,7 +20,7 @@ use Yii;
  * @property string|null $finished_at
  * @property string $trigger
  * @property string $mode
- * @property int $spaces spaces where the module is enabled
+ * @property int $spaces spaces handled by the run (fewer than the enabled ones when Module::$maxChecksPerRun was reached)
  * @property int $checked
  * @property int $listed listed as due for deletion
  * @property int $vetoed

@@ -97,17 +97,44 @@ class RetentionService
             $counts['gone'] += $this->forgetGone();
 
             $spaces = iterator_to_array($this->module->getEnabledSpaces(), false);
-            $counts['spaces'] = count($spaces);
             $counts['released'] += $this->releaseOthers(array_map(static fn(Space $space) => (int)$space->contentcontainer_id, $spaces));
-            foreach ($spaces as $space) {
-                $rule = $this->module->getRule($space);
-                if ($mode === Module::MODE_DELETE) {
-                    $add($this->deleteDue($rule, $this->module->getMaxPerRun()));
+
+            // The checks of a run are limited for all the spaces together:
+            // start from the space where the last run stopped.
+            $budget = max(1, $this->module->maxChecksPerRun);
+            $resume = (int)$this->module->settings->get('resumeAfterSpace', 0);
+            usort($spaces, static fn(Space $a, Space $b) => [$a->id <= $resume, $a->id] <=> [$b->id <= $resume, $b->id]);
+            $this->module->settings->delete('resumeAfterSpace');
+            $errors = [];
+            foreach ($spaces as $i => $space) {
+                if ($budget <= 0) {
+                    $this->module->settings->set('resumeAfterSpace', $spaces[$i - 1]->id);
+                    Yii::info('Content retention: ' . (count($spaces) - $i) . ' spaces wait for the next run.', 'content-retention');
+                    break;
                 }
-                if ($mode !== Module::MODE_SIMULATE) {
-                    $add($this->listCandidates($rule, $this->module->getMaxPerRun()));
-                    $counts['notified'] += $this->notify($space);
+                $counts['spaces']++;
+                // An error in one space must not stop the others.
+                try {
+                    $rule = $this->module->getRule($space);
+                    $limit = min($this->module->getMaxPerRun(), $budget);
+                    if ($mode === Module::MODE_DELETE) {
+                        $result = $this->deleteDue($rule, $limit);
+                        $budget -= $result['handed'] + $result['kept'] + $result['failed'] + $result['released'] + $result['gone'];
+                        $add($result);
+                    }
+                    if ($mode !== Module::MODE_SIMULATE && $budget > 0) {
+                        $result = $this->listCandidates($rule, min($this->module->getMaxPerRun(), $budget), $budget);
+                        $budget -= $result['checked'];
+                        $add($result);
+                        $counts['notified'] += $this->notify($space);
+                    }
+                } catch (Throwable $e) {
+                    Yii::error($e, 'content-retention');
+                    $errors[] = $space->name . ': ' . get_class($e) . ': ' . $e->getMessage();
                 }
+            }
+            if ($errors !== []) {
+                $run->error = mb_substr(count($errors) . ' space(s) failed. ' . implode(' | ', $errors), 0, 2000);
             }
             $counts['log_purged'] = $this->purgeLog();
             Yii::info('Content retention run: ' . json_encode($counts), 'content-retention');
@@ -140,14 +167,14 @@ class RetentionService
      *
      * @return array{checked: int, listed: int, vetoed: int, check_errors: int, vetoes: array<string, int>}
      */
-    public function listCandidates(Rule $rule, int $limit): array
+    public function listCandidates(Rule $rule, int $limit, ?int $maxChecked = null): array
     {
         $finder = new CandidateFinder($rule);
         $counts = ['checked' => 0, 'listed' => 0, 'vetoed' => 0, 'check_errors' => 0, 'vetoes' => []];
         $afterId = 0;
         // Content kept by a check leaves the selection for a while: look
         // further, but not forever.
-        $maxChecked = $limit * 10;
+        $maxChecked = min($limit * 10, $maxChecked ?? PHP_INT_MAX);
 
         while ($counts['listed'] < $limit && $counts['checked'] < $maxChecked) {
             $ids = $finder->findIds(min(50, $limit), $afterId);
@@ -215,27 +242,33 @@ class RetentionService
      */
     public function notify(Space $space): int
     {
-        $items = RetentionItem::find()
-            ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES, 'notified_at' => null]);
-        $count = (int)(clone $items)->count();
+        // The ids first: content listed meanwhile waits for the next
+        // notification instead of being marked without being counted.
+        $ids = RetentionItem::find()
+            ->select('id')
+            ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES, 'notified_at' => null])
+            ->column();
+        $count = count($ids);
         if ($count === 0) {
             return 0;
         }
-        $first = $this->module->getMode() === Module::MODE_DELETE ? (clone $items)->min('delete_after') : null;
+        $first = $this->module->getMode() === Module::MODE_DELETE ? RetentionItem::find()->where(['id' => $ids])->min('delete_after') : null;
         try {
             ContentDue::instance()
                 ->about($space)
                 ->payload(['count' => $count, 'date' => $first])
-                ->sendBulk(self::adminQuery($space));
+                ->sendBulk(static::adminQuery($space));
         } catch (Throwable $e) {
-            // The list is on the page of the space in any case.
+            // Not marked: the next run tries again.
             Yii::error($e, 'content-retention');
+
+            return 0;
         }
-        RetentionItem::updateAll(['notified_at' => date('Y-m-d H:i:s')], [
-            'contentcontainer_id' => $space->contentcontainer_id,
-            'status' => RetentionItem::ACTIVE_STATUSES,
-            'notified_at' => null,
-        ]);
+        RetentionItem::updateAll(['notified_at' => date('Y-m-d H:i:s')], ['id' => $ids, 'notified_at' => null]);
+        // A notification that came late (it failed before) still gives the
+        // whole notice period.
+        $date = date('Y-m-d H:i:s', time() + $this->module->getRule($space)->noticeDays * 86400);
+        RetentionItem::updateAll(['delete_after' => $date], ['AND', ['id' => $ids], ['<', 'delete_after', $date]]);
 
         return 1;
     }
@@ -295,7 +328,8 @@ class RetentionService
         $due = RetentionItem::find()
             ->select(['files_count', 'files_size'])
             ->where(['status' => RetentionItem::ACTIVE_STATUSES, 'contentcontainer_id' => $containers ?: [0]])
-            ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s', DailyRun::next())]);
+            ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s', DailyRun::next())])
+            ->andWhere(['NOT', ['notified_at' => null]]);
         if ($this->module->getMode() !== Module::MODE_DELETE) {
             $due->andWhere('0 = 1');
         }
@@ -336,6 +370,8 @@ class RetentionService
         $items = RetentionItem::find()
             ->where(['contentcontainer_id' => $rule->space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
             ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s')])
+            // Never content the administrators were not told about.
+            ->andWhere(['NOT', ['notified_at' => null]])
             ->orderBy(['delete_after' => SORT_ASC, 'id' => SORT_ASC])
             ->limit(max(1, $limit))
             ->all();
@@ -612,7 +648,7 @@ class RetentionService
     /**
      * Deletes finished entries older than the log retention, and runs older
      * than Module::$runHistoryDays. Entries that keep content out of the rule
-     * are never deleted.
+     * (kept by the space, restored) stay while their content exists.
      */
     public function purgeLog(): int
     {
@@ -620,11 +656,16 @@ class RetentionService
         $runLimit = date('Y-m-d H:i:s', time() - max($this->module->getLogRetentionDays(), $this->module->runHistoryDays) * 86400);
         RetentionRun::deleteAll(['<', 'started_at', $runLimit]);
 
-        // The decisions that keep content out of the rule stay: content kept
-        // by a space administrator, or taken back after its deletion.
-        $statuses = array_values(array_diff(RetentionItem::FINAL_STATUSES, [RetentionItem::STATUS_SAVED, RetentionItem::STATUS_RESTORED]));
+        // The decisions that keep content out of the rule stay while the
+        // content exists: content kept by a space administrator, or taken
+        // back after its deletion.
+        $decisions = [RetentionItem::STATUS_SAVED, RetentionItem::STATUS_RESTORED];
+        $statuses = array_values(array_diff(RetentionItem::FINAL_STATUSES, $decisions));
 
-        return RetentionItem::deleteAll(['AND', ['status' => $statuses], ['<', 'finished_at', $limit]]);
+        return RetentionItem::deleteAll(['AND', ['<', 'finished_at', $limit], ['OR',
+            ['status' => $statuses],
+            ['status' => $decisions, 'content_id' => null],
+        ]]);
     }
 
     /**
