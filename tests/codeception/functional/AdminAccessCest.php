@@ -7,21 +7,71 @@
 namespace contentRetention\functional;
 
 use contentRetention\FunctionalTester;
+use humhub\modules\content\models\Content;
+use humhub\modules\contentRetention\models\ContentCheck;
 use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
+use humhub\modules\contentRetention\Module;
+use humhub\modules\contentRetention\services\RetentionService;
+use humhub\modules\post\models\Post;
+use humhub\modules\space\models\Space;
+use Yii;
 
 /**
- * The module page is for system administrators only.
+ * The page of the module in the administration, and its page in a space.
+ *
+ * In the fixtures User1 is the administrator of space 2; in space 3 User1
+ * is a member and the system administrator is its administrator.
  */
 class AdminAccessCest
 {
+    /**
+     * Neither the tables nor the settings of the module are reset by the
+     * HumHub fixtures: what a test leaves would change the next ones.
+     */
+    public function _before(): void
+    {
+        $this->reset();
+    }
+
+    public function _after(): void
+    {
+        $this->reset();
+    }
+
+    private function reset(): void
+    {
+        ContentCheck::deleteAll();
+        RetentionRun::deleteAll();
+        RetentionItem::deleteAll();
+        $module = $this->module();
+        foreach (['mode', 'retentionDays', 'minRetentionDays', 'maxRetentionDays', 'noticeDays', 'minNoticeDays'] as $name) {
+            $module->settings->delete($name);
+        }
+        foreach (Space::find()->all() as $space) {
+            foreach (['retentionDays', 'noticeDays', 'contentTypes'] as $name) {
+                $module->settings->contentContainer($space)->delete($name);
+            }
+        }
+        Yii::$app->db->createCommand()->delete('contentcontainer_module', ['module_id' => 'content-retention'])->execute();
+        Yii::$app->runtimeCache->flush();
+    }
+
     public function testAdminCanOpenSettingsAndPreview(FunctionalTester $I): void
     {
         $I->amAdmin();
         $I->amOnRoute('/content-retention/admin');
         $I->see('Retention');
+        $I->see('Limits for the spaces');
         $I->amOnRoute('/content-retention/admin/preview');
         $I->see('Preview');
+    }
+
+    public function testUserCannotOpenSettings(FunctionalTester $I): void
+    {
+        $I->amUser2();
+        $I->amOnRoute('/content-retention/admin');
+        $I->seeResponseCodeIs(403);
     }
 
     public function testStatisticsAndWarningsAreShown(FunctionalTester $I): void
@@ -30,13 +80,13 @@ class AdminAccessCest
             'started_at' => date('Y-m-d H:i:s', time() - 5 * 86400),
             'finished_at' => date('Y-m-d H:i:s', time() - 5 * 86400),
             'trigger' => 'cron',
-            'mode' => 'purge',
-            'marked' => 7,
+            'mode' => Module::MODE_DELETE,
+            'listed' => 7,
             'files_size' => 2048,
             'vetoes' => json_encode(['Referenced in post' => 3]),
         ]);
         $I->amAdmin();
-        $I->amOnRoute('/content-retention/admin');
+        $I->amOnRoute('/content-retention/admin', ['tab' => 'statistics']);
         $I->see('Statistics');
         $I->see('Check that the cron jobs and the queue worker of HumHub run');
         $I->see('Referenced in a post');
@@ -46,18 +96,16 @@ class AdminAccessCest
 
     public function testLogCanBeFiltered(FunctionalTester $I): void
     {
-        $item = static fn(string $model, string $reason, string $status) => [
+        $item = static fn(string $model, string $status) => [
             'object_model' => $model,
             'object_id' => 7,
-            'reason' => $reason,
             'status' => $status,
-            'previous_state' => 1,
-            'marked_at' => date('Y-m-d H:i:s', time() - 40 * 86400),
-            'purge_after' => date('Y-m-d H:i:s', time() - 10 * 86400),
+            'listed_at' => date('Y-m-d H:i:s', time() - 40 * 86400),
+            'delete_after' => date('Y-m-d H:i:s', time() - 10 * 86400),
             'finished_at' => date('Y-m-d H:i:s', time() - 9 * 86400),
         ];
-        $I->haveRecord(RetentionItem::class, $item('app\Restored', RetentionItem::REASON_AGE, RetentionItem::STATUS_RESTORED));
-        $I->haveRecord(RetentionItem::class, $item('app\Purged', RetentionItem::REASON_TRASH, RetentionItem::STATUS_PURGED));
+        $I->haveRecord(RetentionItem::class, $item('app\Restored', RetentionItem::STATUS_RESTORED));
+        $I->haveRecord(RetentionItem::class, $item('app\Purged', RetentionItem::STATUS_PURGED));
         $I->amAdmin();
 
         $I->amOnRoute('/content-retention/admin', ['tab' => 'log']);
@@ -69,20 +117,149 @@ class AdminAccessCest
         $I->dontSee('Restored #7');
         $I->see('Show all');
 
-        $I->amOnRoute('/content-retention/admin', ['tab' => 'log', 'lreason' => RetentionItem::REASON_AGE]);
-        $I->see('Restored #7');
-        $I->dontSee('Purged #7');
-
         // A status that is not one of the log is ignored.
-        $I->amOnRoute('/content-retention/admin', ['tab' => 'log', 'lstatus' => RetentionItem::STATUS_QUARANTINED]);
+        $I->amOnRoute('/content-retention/admin', ['tab' => 'log', 'lstatus' => RetentionItem::STATUS_DUE]);
         $I->see('Restored #7');
         $I->see('Purged #7');
     }
 
-    public function testUserCannotOpenSettings(FunctionalTester $I): void
+    /**
+     * The tab of the spaces shows counts, never the text of the content.
+     */
+    public function testSpacesTabShowsNoContent(FunctionalTester $I): void
     {
-        $I->amUser2();
-        $I->amOnRoute('/content-retention/admin');
+        $this->enable(2);
+        $I->amUser1();
+        $this->oldPost(2, 'Secret plan', Content::VISIBILITY_PRIVATE);
+        $this->module()->settings->set('mode', Module::MODE_LIST);
+        (new RetentionService($this->module()))->run();
+        $I->amAdmin(true);
+
+        $I->amOnRoute('/content-retention/admin', ['tab' => 'spaces']);
+        $I->see('Space 2');
+        $I->see('365 days');
+        $I->dontSee('Secret plan');
+    }
+
+    /**
+     * The preview lists content of every space that uses the module, but it
+     * is not a way to read private spaces.
+     */
+    public function testPrivateContentIsNotReadableInThePreview(FunctionalTester $I): void
+    {
+        $this->enable(2);
+        $I->amUser1();
+        $this->oldPost(2, 'Secret plan', Content::VISIBILITY_PRIVATE);
+        $this->oldPost(2, 'Open news', Content::VISIBILITY_PUBLIC);
+        $I->amAdmin(true);
+
+        $I->amOnRoute('/content-retention/admin/preview');
+        $I->see('Open news');
+        $I->see('text hidden');
+        $I->dontSee('Secret plan');
+    }
+
+    public function testSpaceAdministratorSeesTheListAndKeepsContent(FunctionalTester $I): void
+    {
+        $this->enable(2);
+        $I->amUser1();
+        $post = $this->oldPost(2, 'Old minutes', Content::VISIBILITY_PRIVATE);
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        (new RetentionService($this->module()))->run();
+        $item = RetentionItem::findOne(['content_id' => $post->content->id]);
+        $space = Space::findOne(['id' => 2]);
+
+        // Not amOnSpace(2): it loads the fixtures of the spaces again, which
+        // would disable the module.
+        $I->amOnRoute('/space/space', ['cguid' => $space->guid]);
+        $I->see('Due for deletion (');
+        $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid]);
+        $I->see('Old minutes');
+        $I->see('Keep');
+
+        $I->sendAjaxPostRequest($space->createUrl('/content-retention/space/keep', ['id' => $item->id]));
+        $kept = RetentionItem::findOne($item->id);
+        $this->check($kept->status === RetentionItem::STATUS_SAVED && (int)$kept->updated_by === 2, 'Kept by User1');
+
+        $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid, 'tab' => 'kept']);
+        $I->see('Old minutes');
+        $I->see('Allow again');
+    }
+
+    public function testSpaceMembersAndOtherUsersCannotOpenThePage(FunctionalTester $I): void
+    {
+        $this->enable(2);
+        $this->enable(3);
+
+        // User1 is only a member of space 3.
+        $I->amUser1();
+        $I->amOnRoute('/content-retention/space', ['cguid' => Space::findOne(['id' => 3])->guid]);
         $I->seeResponseCodeIs(403);
+
+        // User2 is not a member of space 2.
+        $I->amUser2(true);
+        $I->amOnRoute('/content-retention/space', ['cguid' => Space::findOne(['id' => 2])->guid]);
+        $I->seeResponseCodeIsClientError();
+    }
+
+    public function testThePageNeedsTheModuleInTheSpace(FunctionalTester $I): void
+    {
+        $I->amUser1();
+        $I->amOnRoute('/content-retention/space', ['cguid' => Space::findOne(['id' => 2])->guid]);
+        $I->seeResponseCodeIsClientError();
+    }
+
+    public function testSpaceSettingsStayWithinTheLimits(FunctionalTester $I): void
+    {
+        $this->enable(2);
+        $this->module()->settings->set('minRetentionDays', 200);
+        $space = Space::findOne(['id' => 2]);
+        $I->amUser1();
+
+        $I->amOnRoute('/content-retention/space/settings', ['cguid' => $space->guid]);
+        $I->see('At least 200 days');
+        $I->submitForm('#content-retention-space-settings', [
+            'SpaceSettingsForm[retentionDays]' => 100,
+            'SpaceSettingsForm[noticeDays]' => 30,
+        ]);
+        $this->check($this->module()->settings->contentContainer($space)->get('retentionDays') === null, 'Below the minimum: not saved');
+
+        $I->submitForm('#content-retention-space-settings', [
+            'SpaceSettingsForm[retentionDays]' => 250,
+            'SpaceSettingsForm[noticeDays]' => 30,
+        ]);
+        $this->check($this->module()->getRule(Space::findOne(['id' => 2]))->retentionDays === 250, 'Saved');
+    }
+
+    private function check(bool $condition, string $message): void
+    {
+        if (!$condition) {
+            throw new \RuntimeException('Failed: ' . $message);
+        }
+    }
+
+    private function enable(int $spaceId): void
+    {
+        Space::findOne(['id' => $spaceId])->moduleManager->enable('content-retention');
+        Yii::$app->runtimeCache->flush();
+    }
+
+    private function oldPost(int $spaceId, string $text, int $visibility): Post
+    {
+        $post = new Post(Space::findOne(['id' => $spaceId]), ['message' => $text]);
+        if (!$post->save()) {
+            throw new \RuntimeException(json_encode($post->getErrors()));
+        }
+        Content::updateAll(
+            ['visibility' => $visibility, 'created_at' => '2001-01-01', 'updated_at' => '2001-01-01', 'stream_sort_date' => '2001-01-01'],
+            ['id' => $post->content->id],
+        );
+
+        return $post;
+    }
+
+    private function module(): Module
+    {
+        return Yii::$app->getModule('content-retention');
     }
 }

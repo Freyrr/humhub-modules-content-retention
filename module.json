@@ -1,28 +1,29 @@
 {
     "id": "content-retention",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "name": "Content Retention",
-    "description": "Retention rules for HumHub content, in steps. Content older than a configurable age is moved to the trash of the module, where it is hidden at once and can be restored; after a waiting period it is checked again and handed to HumHub, which deletes it for good the following night with its comments, likes, files, activities and notifications. Content deleted by users can stay in the same trash for a configurable number of days instead of being purged the following night. Conservative by design: pinned, reported or referenced content is never deleted, and the module starts in simulation mode.",
+    "description": "Lists old content of a space as due for deletion. Space administrators keep what should stay; the rest is deleted the normal way after a notice period, within limits set by the platform administrators.",
     "humhub": {
         "minVersion": "1.19"
     },
     "keywords": [
         "retention",
-        "purge",
         "cleanup",
         "delete",
-        "trash",
-        "recycle bin",
+        "old content",
+        "notice period",
+        "spaces",
         "gdpr",
         "data minimisation",
         "storage",
         "content"
     ],
     "screenshots": [
+        "resources/screenshots/space.png",
         "resources/screenshots/settings.png",
-        "resources/screenshots/trash.png",
-        "resources/screenshots/statistics.png",
+        "resources/screenshots/spaces.png",
         "resources/screenshots/preview.png",
+        "resources/screenshots/statistics.png",
         "resources/screenshots/log.png"
     ],
     "homepage": "https://github.com/Freyrr/humhub-modules-content-retention",

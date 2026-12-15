@@ -17,15 +17,15 @@ use yii\data\ActiveDataProvider;
 /* @var $statistics Statistics */
 /* @var $runs ActiveDataProvider */
 
-$nowrap = ['style' => 'width: 1%; white-space: nowrap;'];
+$nowrap = ['class' => 'cr-fit'];
 // Counter columns: the header may wrap, so that the table fits the page.
-$counter = ['style' => 'width: 1%; min-width: 4.5em;'];
+$counter = ['class' => 'text-wrap'];
 $triggers = RetentionRun::triggerLabels();
 // Columns of the runs table: the rarer counters only when a run of the page
 // has one, so that the table fits the page.
-$rare = ['vetoed', 'check_errors', 'kept', 'failed', 'released', 'restored', 'gone', 'log_purged'];
+$rare = ['vetoed', 'check_errors', 'kept', 'failed', 'released', 'restored', 'gone', 'notified', 'log_purged'];
 $columns = array_values(array_filter(
-    ['checked', 'marked', 'vetoed', 'check_errors', 'trashed', 'kept', 'failed', 'released', 'deleted', 'restored', 'gone', 'log_purged'],
+    ['spaces', 'checked', 'listed', 'vetoed', 'check_errors', 'handed', 'kept', 'failed', 'released', 'deleted', 'restored', 'gone', 'notified', 'log_purged'],
     static fn(string $name) => !in_array($name, $rare, true)
         || array_filter($runs->getModels(), static fn(RetentionRun $run) => (int)$run->$name > 0) !== [],
 ));
@@ -70,8 +70,8 @@ $labels = (new RetentionRun())->attributeLabels();
             <tr>
                 <th><?= Yii::t('ContentRetentionModule.base', 'Month') ?></th>
                 <th><?= Yii::t('ContentRetentionModule.base', 'Runs') ?></th>
-                <th><?= Html::encode($labels['marked']) ?></th>
-                <th><?= Html::encode($labels['trashed']) ?></th>
+                <th><?= Html::encode($labels['listed']) ?></th>
+                <th><?= Html::encode($labels['handed']) ?></th>
                 <th><?= Html::encode($labels['deleted']) ?></th>
                 <th><?= Html::encode($labels['restored']) ?></th>
                 <th><?= Html::encode($labels['files_count']) ?></th>
@@ -83,12 +83,12 @@ $labels = (new RetentionRun())->attributeLabels();
                 <tr>
                     <td><?= Html::encode($row['month']) ?></td>
                     <td><?= $row['runs'] ?></td>
-                    <td><?= $row['marked'] ?></td>
-                    <td><?= $row['trashed'] ?></td>
+                    <td><?= $row['listed'] ?></td>
+                    <td><?= $row['handed'] ?></td>
                     <td><?= $row['deleted'] ?></td>
                     <td><?= $row['restored'] ?></td>
                     <td><?= $row['files_count'] ?></td>
-                    <td><?= Yii::$app->formatter->asShortSize($row['files_size']) ?></td>
+                    <td><?= Yii::$app->formatter->asShortSize($row['files_size'], 1) ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
@@ -108,7 +108,7 @@ $labels = (new RetentionRun())->attributeLabels();
         <?php foreach ($vetoes as $reason => $count): ?>
             <tr>
                 <td><?= Html::encode(VetoChecker::label((string)$reason)) ?></td>
-                <td style="width: 1%; white-space: nowrap;"><?= (int)$count ?></td>
+                <td class="cr-fit"><?= (int)$count ?></td>
             </tr>
         <?php endforeach; ?>
         </tbody>
@@ -144,14 +144,14 @@ $labels = (new RetentionRun())->attributeLabels();
         ], $columns),
         [[
             'attribute' => 'files_size',
-            'format' => 'shortSize',
+            'format' => ['shortSize', 1],
             'headerOptions' => $counter,
             'contentOptions' => $nowrap,
         ]],
         array_filter($runs->getModels(), static fn(RetentionRun $run) => $run->error !== null) === [] ? [] : [[
             'attribute' => 'error',
             'value' => static fn(RetentionRun $run) => (string)$run->error,
-            'contentOptions' => ['style' => 'max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;'],
+            'contentOptions' => ['class' => 'cr-fill'],
         ]],
     ),
 ]) ?>

@@ -20,17 +20,19 @@ use Yii;
  * @property string|null $finished_at
  * @property string $trigger
  * @property string $mode
+ * @property int $spaces spaces where the module is enabled
  * @property int $checked
- * @property int $marked
+ * @property int $listed listed as due for deletion
  * @property int $vetoed
  * @property int $check_errors
- * @property int $trashed
+ * @property int $handed deleted the normal way of HumHub
  * @property int $kept
  * @property int $failed
  * @property int $released
  * @property int $deleted
  * @property int $restored
  * @property int $gone
+ * @property int $notified notifications sent to space administrators
  * @property int $files_count
  * @property int $files_size
  * @property int $log_purged log entries deleted because they were older than the log retention
@@ -43,7 +45,7 @@ class RetentionRun extends ActiveRecord
     public const TRIGGER_CONSOLE = 'console';
 
     /** Counters of the run, as returned by RetentionService::run(). */
-    public const COUNTERS = ['checked', 'marked', 'vetoed', 'check_errors', 'trashed', 'kept', 'failed', 'released', 'deleted', 'restored', 'gone', 'files_count', 'files_size', 'log_purged'];
+    public const COUNTERS = ['spaces', 'checked', 'listed', 'vetoed', 'check_errors', 'handed', 'kept', 'failed', 'released', 'deleted', 'restored', 'gone', 'notified', 'files_count', 'files_size', 'log_purged'];
 
     /**
      * @inheritdoc
@@ -63,17 +65,19 @@ class RetentionRun extends ActiveRecord
             'finished_at' => Yii::t('ContentRetentionModule.base', 'Finished'),
             'trigger' => Yii::t('ContentRetentionModule.base', 'Started by'),
             'mode' => Yii::t('ContentRetentionModule.base', 'Mode'),
+            'spaces' => Yii::t('ContentRetentionModule.base', 'Spaces'),
             'checked' => Yii::t('ContentRetentionModule.base', 'Checked'),
-            'marked' => Yii::t('ContentRetentionModule.base', 'To the trash'),
+            'listed' => Yii::t('ContentRetentionModule.base', 'Listed as due'),
             'vetoed' => Yii::t('ContentRetentionModule.base', 'Kept by a check'),
             'check_errors' => Yii::t('ContentRetentionModule.base', 'Check errors'),
-            'trashed' => Yii::t('ContentRetentionModule.base', 'Handed to HumHub'),
-            'kept' => Yii::t('ContentRetentionModule.base', 'Put back'),
-            'failed' => Yii::t('ContentRetentionModule.base', 'Not handed to HumHub'),
-            'released' => Yii::t('ContentRetentionModule.base', 'Handed back to HumHub'),
-            'deleted' => Yii::t('ContentRetentionModule.base', 'Deleted by HumHub'),
+            'handed' => Yii::t('ContentRetentionModule.base', 'Deleted'),
+            'kept' => Yii::t('ContentRetentionModule.base', 'Kept at the end of the notice'),
+            'failed' => Yii::t('ContentRetentionModule.base', 'Deletion failed'),
+            'released' => Yii::t('ContentRetentionModule.base', 'No longer due'),
+            'deleted' => Yii::t('ContentRetentionModule.base', 'Deleted for good'),
             'restored' => Yii::t('ContentRetentionModule.base', 'Restored'),
             'gone' => Yii::t('ContentRetentionModule.base', 'Deleted outside the module'),
+            'notified' => Yii::t('ContentRetentionModule.base', 'Notifications'),
             'files_count' => Yii::t('ContentRetentionModule.base', 'Files deleted'),
             'files_size' => Yii::t('ContentRetentionModule.base', 'Space freed'),
             'log_purged' => Yii::t('ContentRetentionModule.base', 'Log entries deleted'),

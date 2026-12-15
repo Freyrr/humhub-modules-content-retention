@@ -6,69 +6,61 @@
 
 namespace humhub\modules\contentRetention;
 
-use humhub\modules\contentRetention\services\RetentionService;
+use humhub\modules\content\components\ContentContainerActiveRecord;
+use humhub\modules\content\components\ContentContainerModule;
+use humhub\modules\content\components\ContentContainerModuleManager;
+use humhub\modules\content\models\ContentContainerModuleState;
+use humhub\modules\contentRetention\models\RetentionItem;
+use humhub\modules\contentRetention\services\Rule;
 use humhub\modules\post\models\Post;
+use humhub\modules\space\models\Space;
 use Yii;
+use yii\db\Query;
 use yii\helpers\Url;
 
 /**
- * Content Retention module.
+ * Content Retention: a space module that lists old content as due for
+ * deletion, lets the space administrators keep what should stay, and
+ * deletes the rest the normal way of HumHub after a notice period.
  *
- * Settings (stored with the module settings):
+ * Global settings (system administrators), stored with the module settings:
  * - mode: one of the MODE_* constants
- * - retentionDays: age after which content is moved to the quarantine
+ * - retentionDays, minRetentionDays, maxRetentionDays (0 = no maximum)
+ * - noticeDays, minNoticeDays
  * - ageBasis: one of the AGE_* constants
- * - contentTypes: comma-separated content classes the rule applies to
- * - spaceScope: one of the SCOPE_* constants
- * - spaceGuids: comma-separated spaces for SCOPE_SELECTED
- * - excludedSpaceGuids: comma-separated spaces that are never touched
- * - includeProfiles: also apply the rule to user profile content
- * - excludeArchived: never touch archived content
- * - protectedTopics: comma-separated topic names that protect content
- * - quarantineDays: days content stays in the quarantine before deletion
- * - trashDays: days deleted content is kept (0 = HumHub default, purged at its next daily run)
- * - maxPerRun: most items marked and most items deleted per run
- * - logRetentionDays: days finished entries are kept
+ * - contentTypes: comma-separated content classes the spaces may choose
+ * - excludeArchived, protectedTopics, maxPerRun, logRetentionDays
+ *
+ * Space settings (space administrators), stored per space, within the
+ * global limits: retentionDays, noticeDays, contentTypes. A missing value
+ * means the global default.
  */
-class Module extends \humhub\components\Module
+class Module extends ContentContainerModule
 {
-    /**
-     * Content state of the quarantine. Content in this state is hidden like
-     * deleted content, but the "purge deleted contents" job of HumHub, which
-     * only purges Content::STATE_DELETED (100), leaves it alone.
-     *
-     * The `content.state` column is a signed TINYINT: the value must stay
-     * below 128, or MySQL silently stores 127.
-     *
-     * Never change it once the module has been used: content already in the
-     * quarantine would be left in an unknown state.
-     */
-    public const STATE_QUARANTINE = 110;
-
-    /** Only report what the rule would do, change nothing. */
+    /** Only show what the rule would do, list and delete nothing. */
     public const MODE_SIMULATE = 'simulate';
-    /** Move content to the quarantine; never delete it automatically. */
-    public const MODE_MARK = 'mark';
-    /** Move content to the quarantine, then hand it to the HumHub trash after the waiting period. */
-    public const MODE_PURGE = 'purge';
+    /** List content as due for deletion, never delete it. */
+    public const MODE_LIST = 'list';
+    /** List content, then delete it after the notice period. */
+    public const MODE_DELETE = 'delete';
 
     /** Age counted from the last activity: edit, comment, new stream position. */
     public const AGE_ACTIVITY = 'activity';
     /** Age counted from the creation. */
     public const AGE_CREATED = 'created';
 
-    public const SCOPE_NONE = 'none';
-    public const SCOPE_ALL = 'all';
-    public const SCOPE_SELECTED = 'selected';
-
     public const DEFAULT_CONTENT_TYPES = [Post::class];
-    public const DEFAULT_RETENTION_DAYS = 365;
+    /** Lowest age that can ever be set, by anybody. */
     public const MIN_RETENTION_DAYS = 30;
-    public const DEFAULT_QUARANTINE_DAYS = 30;
-    public const MIN_QUARANTINE_DAYS = 7;
-    public const DEFAULT_TRASH_DAYS = 0;
+    public const DEFAULT_RETENTION_DAYS = 365;
+    public const DEFAULT_MIN_RETENTION_DAYS = 90;
+    /** Lowest notice period that can ever be set, by anybody. */
+    public const MIN_NOTICE_DAYS = 7;
+    public const DEFAULT_NOTICE_DAYS = 30;
+    public const DEFAULT_MIN_NOTICE_DAYS = 14;
     public const DEFAULT_MAX_PER_RUN = 200;
     public const DEFAULT_LOG_RETENTION_DAYS = 180;
+    public const MAX_DAYS = 36500;
 
     /**
      * Content types that hold or structure other content (folders,
@@ -88,9 +80,9 @@ class Module extends \humhub\components\Module
     ];
 
     /**
-     * Text columns searched for references to a content (its permalink) or
-     * to its files (their GUID). A content referenced from any of them is
-     * never deleted. Tables that do not exist are skipped.
+     * Text columns searched for references to a content (its page URL or
+     * permalink) or to its files (their GUID). A content referenced from any
+     * of them is never deleted. Tables that do not exist are skipped.
      *
      * @var array<string, string> table => column
      */
@@ -98,47 +90,79 @@ class Module extends \humhub\components\Module
         'post' => 'message',
         'comment' => 'message',
         'wiki_page_revision' => 'content',
-        'mail_message_entry' => 'content',
+        'message_entry' => 'content', // Mail module
         'custom_pages_page' => 'page_content',
+        'custom_pages_template_element_content' => 'dyn_attributes', // pages made from a template
     ];
 
     /**
-     * Content kept by a check of the age rule is checked again after this
-     * many days (up to a quarter more, spread so that it does not all come
-     * back on the same day). Saving the settings checks everything again.
+     * Content kept by a check is checked again after this many days (up to a
+     * quarter more, spread so that it does not all come back on the same
+     * day). Saving the settings checks again what depends on them.
      */
     public int $recheckDays = 30;
 
-    /**
-     * Days the history of the runs is kept, for the statistics (at least as
-     * long as the log).
-     */
+    /** Days the history of the runs is kept, for the statistics. */
     public int $runHistoryDays = 730;
 
     /**
-     * Content that could not be handed to the HumHub trash is tried again
-     * after 1, 2, 4, 8... days, at most this many days apart.
+     * Content whose deletion failed is tried again after 1, 2, 4, 8... days,
+     * at most this many days apart.
      */
     public int $maxRetryDays = 30;
 
-    /**
-     * A run longer than this many minutes is shown as a warning on the
-     * module page: the reference searches grow with the size of the
-     * platform.
-     */
+    /** A run longer than this many minutes is shown as a warning. */
     public int $slowRunMinutes = 30;
 
     public function getMode(): string
     {
         $mode = $this->settings->get('mode', self::MODE_SIMULATE);
 
-        return in_array($mode, [self::MODE_SIMULATE, self::MODE_MARK, self::MODE_PURGE], true)
+        return in_array($mode, [self::MODE_SIMULATE, self::MODE_LIST, self::MODE_DELETE], true)
             ? $mode : self::MODE_SIMULATE;
     }
 
+    public function getMinRetentionDays(): int
+    {
+        return self::days($this->settings->get('minRetentionDays'), self::DEFAULT_MIN_RETENTION_DAYS, self::MIN_RETENTION_DAYS);
+    }
+
+    /** 0 when the spaces may keep content as long as they want. */
+    public function getMaxRetentionDays(): int
+    {
+        $max = (int)$this->settings->get('maxRetentionDays', 0);
+
+        return $max <= 0 ? 0 : max($this->getMinRetentionDays(), min(self::MAX_DAYS, $max));
+    }
+
+    /** The default age, within the limits. */
     public function getRetentionDays(): int
     {
-        return max(self::MIN_RETENTION_DAYS, (int)$this->settings->get('retentionDays', self::DEFAULT_RETENTION_DAYS));
+        return $this->clampRetentionDays((int)$this->settings->get('retentionDays', self::DEFAULT_RETENTION_DAYS));
+    }
+
+    public function clampRetentionDays(int $days): int
+    {
+        $days = max($this->getMinRetentionDays(), min(self::MAX_DAYS, $days));
+        $max = $this->getMaxRetentionDays();
+
+        return $max > 0 ? min($max, $days) : $days;
+    }
+
+    public function getMinNoticeDays(): int
+    {
+        return self::days($this->settings->get('minNoticeDays'), self::DEFAULT_MIN_NOTICE_DAYS, self::MIN_NOTICE_DAYS);
+    }
+
+    /** The default notice period, within the limits. */
+    public function getNoticeDays(): int
+    {
+        return $this->clampNoticeDays((int)$this->settings->get('noticeDays', self::DEFAULT_NOTICE_DAYS));
+    }
+
+    public function clampNoticeDays(int $days): int
+    {
+        return max($this->getMinNoticeDays(), min(3650, $days));
     }
 
     public function getAgeBasis(): string
@@ -148,7 +172,8 @@ class Module extends \humhub\components\Module
     }
 
     /**
-     * Content classes the age rule applies to, structural types excluded.
+     * Content classes the spaces may choose (and the default choice),
+     * structural types excluded.
      *
      * @return string[]
      */
@@ -158,31 +183,6 @@ class Module extends \humhub\components\Module
         $types = $value === null ? self::DEFAULT_CONTENT_TYPES : self::splitList($value);
 
         return array_values(array_diff($types, $this->structuralContentTypes));
-    }
-
-    public function getSpaceScope(): string
-    {
-        $scope = $this->settings->get('spaceScope', self::SCOPE_NONE);
-
-        return in_array($scope, [self::SCOPE_NONE, self::SCOPE_ALL, self::SCOPE_SELECTED], true)
-            ? $scope : self::SCOPE_NONE;
-    }
-
-    /** @return string[] */
-    public function getSpaceGuids(): array
-    {
-        return self::splitList($this->settings->get('spaceGuids'));
-    }
-
-    /** @return string[] */
-    public function getExcludedSpaceGuids(): array
-    {
-        return self::splitList($this->settings->get('excludedSpaceGuids'));
-    }
-
-    public function getIncludeProfiles(): bool
-    {
-        return (bool)$this->settings->get('includeProfiles', false);
     }
 
     public function getExcludeArchived(): bool
@@ -196,33 +196,71 @@ class Module extends \humhub\components\Module
         return self::splitList($this->settings->get('protectedTopics'));
     }
 
-    public function getQuarantineDays(): int
-    {
-        return max(self::MIN_QUARANTINE_DAYS, (int)$this->settings->get('quarantineDays', self::DEFAULT_QUARANTINE_DAYS));
-    }
-
-    public function getTrashDays(): int
-    {
-        return max(0, (int)$this->settings->get('trashDays', self::DEFAULT_TRASH_DAYS));
-    }
-
+    /** Most content listed, and most content deleted, per space and run. */
     public function getMaxPerRun(): int
     {
-        return max(1, (int)$this->settings->get('maxPerRun', self::DEFAULT_MAX_PER_RUN));
+        return max(1, min(10000, (int)$this->settings->get('maxPerRun', self::DEFAULT_MAX_PER_RUN)));
     }
 
     public function getLogRetentionDays(): int
     {
-        return max(1, (int)$this->settings->get('logRetentionDays', self::DEFAULT_LOG_RETENTION_DAYS));
+        return max(1, min(3650, (int)$this->settings->get('logRetentionDays', self::DEFAULT_LOG_RETENTION_DAYS)));
     }
 
     /**
-     * True when the age rule can select anything at all.
+     * The rule of a space: its own settings, kept within the global limits.
+     * A limit changed later applies at once, also to the spaces that chose
+     * another value before.
      */
-    public function hasAgeScope(): bool
+    public function getRule(Space $space): Rule
     {
-        return $this->getContentTypes() !== []
-            && ($this->getSpaceScope() !== self::SCOPE_NONE || $this->getIncludeProfiles());
+        $settings = $this->settings->contentContainer($space);
+        $days = $settings->get('retentionDays');
+        $notice = $settings->get('noticeDays');
+        $types = $settings->get('contentTypes');
+        $allowed = $this->getContentTypes();
+
+        return new Rule(
+            $space,
+            $days === null || $days === '' ? $this->getRetentionDays() : $this->clampRetentionDays((int)$days),
+            $notice === null || $notice === '' ? $this->getNoticeDays() : $this->clampNoticeDays((int)$notice),
+            $types === null ? $allowed : array_values(array_intersect(self::splitList($types), $allowed)),
+            $this->getAgeBasis(),
+            $this->getExcludeArchived(),
+        );
+    }
+
+    /**
+     * Whether the space takes part: the module is enabled in it (or always
+     * activated) and the space is active. Archived spaces are left alone.
+     */
+    public function isEnabledIn(Space $space): bool
+    {
+        return (int)$space->status === Space::STATUS_ENABLED && $space->moduleManager->isEnabled($this->id);
+    }
+
+    /**
+     * The spaces that take part, in id order.
+     *
+     * @return iterable<Space>
+     */
+    public function getEnabledSpaces(): iterable
+    {
+        $query = Space::find()->where(['space.status' => Space::STATUS_ENABLED])->orderBy(['space.id' => SORT_ASC]);
+        $default = (int)ContentContainerModuleManager::getDefaultState(Space::class, $this->id);
+        if (!in_array($default, [ContentContainerModuleState::STATE_ENABLED, ContentContainerModuleState::STATE_FORCE_ENABLED], true)) {
+            // Only the spaces that enabled the module themselves.
+            $query->andWhere(['space.contentcontainer_id' => (new Query())
+                ->select('contentcontainer_id')
+                ->from('contentcontainer_module')
+                ->where(['module_id' => $this->id, 'module_state' => [ContentContainerModuleState::STATE_ENABLED, ContentContainerModuleState::STATE_FORCE_ENABLED]])]);
+        }
+        foreach ($query->each(100) as $space) {
+            /** @var Space $space */
+            if ($this->isEnabledIn($space)) {
+                yield $space;
+            }
+        }
     }
 
     /**
@@ -237,21 +275,53 @@ class Module extends \humhub\components\Module
         return array_values(array_unique(array_filter(array_map('trim', explode(',', $value)), static fn($v) => $v !== '')));
     }
 
+    private static function days($value, int $default, int $floor): int
+    {
+        return max($floor, min(self::MAX_DAYS, $value === null || $value === '' ? $default : (int)$value));
+    }
+
     /**
-     * Disabling the module drops its tables. Content in the quarantine is
-     * first put back: content moved there by the age rule returns to its
-     * previous state, content kept in the trash returns to the HumHub trash
-     * (purged at the next daily run of HumHub). Without this, it would stay hidden for
-     * good in a state nobody handles. When this fails the module stays
-     * enabled.
+     * @inheritdoc
+     */
+    public function getContentContainerTypes()
+    {
+        return [Space::class];
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function getContentContainerName(ContentContainerActiveRecord $container)
+    {
+        return Yii::t('ContentRetentionModule.base', 'Content Retention');
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function getContentContainerDescription(ContentContainerActiveRecord $container)
+    {
+        return Yii::t('ContentRetentionModule.base', 'Lists old content of the space as due for deletion, so that its administrators can keep what should stay, and deletes the rest after a notice period.');
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function getContentContainerConfigUrl(ContentContainerActiveRecord $container)
+    {
+        return $container->createUrl('/content-retention/space/settings');
+    }
+
+    /**
+     * Disabled in a space: its content is no longer due for deletion. The
+     * log stays.
      *
      * @inheritdoc
      */
-    public function disable()
+    public function disableContentContainer(ContentContainerActiveRecord $container)
     {
-        (new RetentionService($this))->releaseAll();
-
-        return parent::disable();
+        parent::disableContentContainer($container);
+        RetentionItem::releaseContainer((int)$container->contentcontainer_id, 'Module disabled in the space');
     }
 
     /**
@@ -259,7 +329,7 @@ class Module extends \humhub\components\Module
      */
     public function getDescription()
     {
-        return Yii::t('ContentRetentionModule.base', 'Moves old content to a trash and has HumHub delete it after a waiting period; keeps content deleted by users in the trash too.');
+        return Yii::t('ContentRetentionModule.base', 'Lists old content of the spaces as due for deletion, lets the space administrators keep what should stay, and deletes the rest after a notice period.');
     }
 
     /**

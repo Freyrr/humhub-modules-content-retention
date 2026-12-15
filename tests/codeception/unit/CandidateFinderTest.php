@@ -12,66 +12,40 @@ use humhub\modules\contentRetention\models\ContentCheck;
 use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\Module;
 use humhub\modules\contentRetention\services\CandidateFinder;
+use humhub\modules\like\models\Like;
 use humhub\modules\space\models\Space;
-use humhub\modules\user\models\User;
 use Yii;
 
 /**
- * The SQL selection of the age rule: scope, age, flags, states, and the
- * content the module already handles.
+ * The SQL selection of the rule of a space: the space, age, flags, states,
+ * and the content the module already handles.
  */
 class CandidateFinderTest extends RetentionTestCase
 {
-    public function testSelectedSpacesOnly(): void
+    public function testOnlyTheContentOfTheSpace(): void
     {
-        $inScope = $this->oldPost('Space 2');
-        $outOfScope = $this->oldPost('Space 1', Space::findOne(['id' => 1]));
-        $this->set('spaceScope', Module::SCOPE_SELECTED);
-        $this->set('spaceGuids', Space::findOne(['id' => 2])->guid);
-
-        $ids = $this->ids();
-
-        $this->assertContains((int)$inScope->content->id, $ids);
-        $this->assertNotContains((int)$outOfScope->content->id, $ids);
-    }
-
-    public function testExcludedSpaceIsNeverSelected(): void
-    {
-        $excluded = $this->oldPost('Space 2');
+        $own = $this->oldPost('Space 2');
         $other = $this->oldPost('Space 1', Space::findOne(['id' => 1]));
-        $this->set('excludedSpaceGuids', Space::findOne(['id' => 2])->guid);
 
         $ids = $this->ids();
 
-        $this->assertNotContains((int)$excluded->content->id, $ids);
-        $this->assertContains((int)$other->content->id, $ids);
+        $this->assertContains((int)$own->content->id, $ids);
+        $this->assertNotContains((int)$other->content->id, $ids);
     }
 
-    public function testProfileContentOnlyWhenIncluded(): void
+    public function testOnlyTheSpacesThatEnabledTheModule(): void
     {
-        $profile = $this->oldPost('On my profile', User::findOne(['id' => 3]));
-        $space = $this->oldPost('In a space');
+        $ids = array_map(static fn(Space $space) => (int)$space->id, iterator_to_array($this->module()->getEnabledSpaces(), false));
 
-        $this->assertNotContains((int)$profile->content->id, $this->ids());
-
-        $this->set('includeProfiles', 1);
-        $this->assertContains((int)$profile->content->id, $this->ids());
-
-        // Profiles only.
-        $this->set('spaceScope', Module::SCOPE_NONE);
-        $ids = $this->ids();
-        $this->assertContains((int)$profile->content->id, $ids);
-        $this->assertNotContains((int)$space->content->id, $ids);
+        $this->assertSame([2], $ids);
     }
 
-    public function testNoScopeSelectsNothing(): void
+    public function testArchivedSpaceTakesNoPart(): void
     {
-        $this->oldPost();
-        $this->set('spaceScope', Module::SCOPE_NONE);
+        Space::updateAll(['status' => Space::STATUS_ARCHIVED], ['id' => 2]);
 
-        $this->assertFalse($this->module()->hasAgeScope());
-        $this->assertSame([], $this->ids());
-        $this->assertSame(0, (new CandidateFinder($this->module()))->count());
+        $this->assertFalse($this->module()->isEnabledIn($this->space()));
+        $this->assertSame([], iterator_to_array($this->module()->getEnabledSpaces(), false));
     }
 
     public function testRecentEditCountsOnlyForTheLastActivity(): void
@@ -98,7 +72,31 @@ class CandidateFinderTest extends RetentionTestCase
         $this->assertContains((int)$post->content->id, $this->ids());
     }
 
-    public function testRetentionDaysLimit(): void
+    public function testRecentLikeCountsForTheLastActivity(): void
+    {
+        $post = $this->oldPost();
+        $this->becomeUser('User1');
+        $like = new Like(['content_id' => $post->content->id]);
+        $this->assertTrue($like->save());
+        $this->makeOld($post->content);
+
+        $this->assertNotContains((int)$post->content->id, $this->ids());
+    }
+
+    public function testNewFileVersionCountsAsActivity(): void
+    {
+        $post = $this->oldPost();
+        // Saving the record again, as a new file version does with the
+        // record that holds the file, refreshes the dates of the content.
+        $this->becomeUser('User2');
+        $post = $post::findOne(['id' => $post->id]);
+        $post->message = 'Old post, new version';
+        $this->assertTrue($post->save());
+
+        $this->assertNotContains((int)$post->content->id, $this->ids());
+    }
+
+    public function testRetentionDaysOfTheSpace(): void
     {
         $post = $this->createPost('100 days old');
         $date = date('Y-m-d H:i:s', time() - 100 * 86400);
@@ -106,19 +104,53 @@ class CandidateFinderTest extends RetentionTestCase
 
         $this->assertNotContains((int)$post->content->id, $this->ids());
 
-        $this->set('retentionDays', 90);
+        $this->module()->settings->contentContainer($this->space())->set('retentionDays', 95);
+        $this->assertSame(95, $this->rule()->retentionDays);
         $this->assertContains((int)$post->content->id, $this->ids());
+    }
+
+    public function testTheSpaceCannotGoBeyondTheLimits(): void
+    {
+        $this->set('minRetentionDays', 180);
+        $this->set('maxRetentionDays', 400);
+        $this->set('minNoticeDays', 20);
+        $space = $this->module()->settings->contentContainer($this->space());
+
+        $space->set('retentionDays', 30);
+        $space->set('noticeDays', 7);
+        $this->assertSame(180, $this->rule()->retentionDays);
+        $this->assertSame(20, $this->rule()->noticeDays);
+
+        $space->set('retentionDays', 5000);
+        $this->assertSame(400, $this->rule()->retentionDays);
+
+        // The global default follows the limits too.
+        $space->delete('retentionDays');
+        $this->set('retentionDays', 100);
+        $this->assertSame(180, $this->rule()->retentionDays);
     }
 
     public function testRetentionDaysHaveAMinimum(): void
     {
-        $post = $this->createPost('10 days old');
-        $date = date('Y-m-d H:i:s', time() - 10 * 86400);
-        Content::updateAll(['created_at' => $date, 'updated_at' => $date, 'stream_sort_date' => $date], ['id' => $post->content->id]);
         $this->set('retentionDays', 1);
+        $this->set('minRetentionDays', 1);
 
-        $this->assertSame(Module::MIN_RETENTION_DAYS, $this->module()->getRetentionDays());
-        $this->assertNotContains((int)$post->content->id, $this->ids());
+        $this->assertSame(Module::MIN_RETENTION_DAYS, $this->rule()->retentionDays);
+    }
+
+    public function testContentTypesOfTheSpaceWithinTheAllowedOnes(): void
+    {
+        $post = $this->oldPost();
+        $space = $this->module()->settings->contentContainer($this->space());
+
+        $space->set('contentTypes', '');
+        $this->assertSame([], $this->rule()->contentTypes);
+        $this->assertSame([], $this->ids());
+
+        // A type the system administrators did not allow is ignored.
+        $space->set('contentTypes', 'humhub\modules\some\models\Other,humhub\modules\post\models\Post');
+        $this->assertSame(['humhub\modules\post\models\Post'], $this->rule()->contentTypes);
+        $this->assertContains((int)$post->content->id, $this->ids());
     }
 
     public function testArchivedContentIsKeptUnlessAllowed(): void
@@ -136,14 +168,6 @@ class CandidateFinderTest extends RetentionTestCase
     {
         $post = $this->oldPost();
         Content::updateAll(['pinned' => 1], ['id' => $post->content->id]);
-
-        $this->assertNotContains((int)$post->content->id, $this->ids());
-    }
-
-    public function testOnlySelectedContentTypes(): void
-    {
-        $post = $this->oldPost();
-        $this->set('contentTypes', 'humhub\modules\some\models\Other');
 
         $this->assertNotContains((int)$post->content->id, $this->ids());
     }
@@ -170,22 +194,38 @@ class CandidateFinderTest extends RetentionTestCase
 
     public function testContentHandledByTheModuleIsNotSelected(): void
     {
-        $quarantined = $this->oldPost('In the quarantine');
-        $failed = $this->oldPost('Not handed over');
-        $restored = $this->oldPost('Restored');
-        $kept = $this->oldPost('Kept once');
-        foreach ([[$quarantined, RetentionItem::STATUS_QUARANTINED], [$failed, RetentionItem::STATUS_FAILED],
-                     [$restored, RetentionItem::STATUS_RESTORED], [$kept, RetentionItem::STATUS_KEPT]] as [$post, $status]) {
-            $this->item($post->content, $status);
+        $posts = [];
+        foreach (RetentionItem::BLOCKING_STATUSES as $status) {
+            $posts[$status] = $this->oldPost($status);
+            $this->item($posts[$status]->content, $status);
         }
+        $released = $this->oldPost('Released');
+        $this->item($released->content, RetentionItem::STATUS_RELEASED);
+        $kept = $this->oldPost('Kept by a check');
+        $this->item($kept->content, RetentionItem::STATUS_KEPT);
 
-        $ids = $this->ids();
+        $ids = (new CandidateFinder($this->rule()))->findIds(100000);
 
-        $this->assertNotContains((int)$quarantined->content->id, $ids);
-        $this->assertNotContains((int)$failed->content->id, $ids);
-        $this->assertNotContains((int)$restored->content->id, $ids);
+        foreach ($posts as $post) {
+            $this->assertNotContains((int)$post->content->id, $ids);
+        }
+        $this->assertContains((int)$released->content->id, $ids);
         // Kept by a check: the check table decides when it comes back.
         $this->assertContains((int)$kept->content->id, $ids);
+    }
+
+    public function testStillMatchesIgnoresTheItemsAndChecks(): void
+    {
+        $post = $this->oldPost();
+        $id = (int)$post->content->id;
+        $this->item($post->content, RetentionItem::STATUS_DUE);
+        ContentCheck::remember($id, 'Test', 30);
+        $finder = new CandidateFinder($this->rule());
+
+        $this->assertTrue($finder->stillMatches($id));
+
+        Content::updateAll(['pinned' => 1], ['id' => $id]);
+        $this->assertFalse($finder->stillMatches($id));
     }
 
     public function testContentKeptByACheckComesBackWhenDue(): void
@@ -194,23 +234,19 @@ class CandidateFinderTest extends RetentionTestCase
         $id = (int)$post->content->id;
         ContentCheck::remember($id, 'Test', 30);
 
-        $this->assertNotContains($id, (new CandidateFinder($this->module()))->findIds(100000));
+        $this->assertNotContains($id, (new CandidateFinder($this->rule()))->findIds(100000));
         // The preview checks everything again.
         $this->assertContains($id, $this->ids());
 
         ContentCheck::updateAll(['next_check_at' => date('Y-m-d H:i:s', time() - 60)], ['content_id' => $id]);
-        $this->assertContains($id, (new CandidateFinder($this->module()))->findIds(100000));
+        $this->assertContains($id, (new CandidateFinder($this->rule()))->findIds(100000));
     }
 
     public function testCheckDatesAreSpread(): void
     {
-        $dates = [];
         foreach ([$this->oldPost('A'), $this->oldPost('B'), $this->oldPost('C'), $this->oldPost('D')] as $post) {
             ContentCheck::remember((int)$post->content->id, 'Test', 30);
-            $dates[] = strtotime(ContentCheck::findOne(['content_id' => $post->content->id])->next_check_at);
-        }
-
-        foreach ($dates as $date) {
+            $date = strtotime(ContentCheck::findOne(['content_id' => $post->content->id])->next_check_at);
             $this->assertGreaterThanOrEqual(time() + 30 * 86400 - 5, $date);
             $this->assertLessThanOrEqual(time() + (int)(37.5 * 86400) + 5, $date);
         }
@@ -220,14 +256,13 @@ class CandidateFinderTest extends RetentionTestCase
     {
         $first = $this->oldPost('First');
         $second = $this->oldPost('Second');
-        $finder = new CandidateFinder($this->module(), false);
+        $finder = new CandidateFinder($this->rule(), false);
 
         $ids = $finder->findIds(100000);
-        $this->assertSame($ids, array_values(array_unique($ids)));
         $sorted = $ids;
         sort($sorted);
         $this->assertSame($sorted, $ids);
-        $this->assertSame([$second->content->id], array_values(array_filter(
+        $this->assertSame([(int)$second->content->id], array_values(array_filter(
             $finder->findIds(100000, (int)$first->content->id),
             static fn(int $id) => $id === (int)$second->content->id || $id === (int)$first->content->id,
         )));
@@ -240,23 +275,20 @@ class CandidateFinderTest extends RetentionTestCase
             'object_model' => $content->object_model,
             'object_id' => $content->object_id,
             'contentcontainer_id' => $content->contentcontainer_id,
-            'reason' => RetentionItem::REASON_AGE,
             'status' => $status,
-            'previous_state' => Content::STATE_PUBLISHED,
-            'marked_at' => date('Y-m-d H:i:s'),
-            'purge_after' => date('Y-m-d H:i:s'),
+            'listed_at' => date('Y-m-d H:i:s'),
+            'delete_after' => date('Y-m-d H:i:s'),
         ]))->save(false);
     }
 
     /**
-     * Candidates of the current settings, including content kept by an
-     * earlier check.
+     * Candidates of space 2, including content kept by an earlier check.
      *
      * @return int[]
      */
     private function ids(): array
     {
-        return (new CandidateFinder($this->module(), false))->findIds(100000);
+        return (new CandidateFinder($this->rule(), false))->findIds(100000);
     }
 
     private function set(string $name, $value): void

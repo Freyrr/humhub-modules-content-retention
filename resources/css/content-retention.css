@@ -1,0 +1,30 @@
+/* Pages of the Content Retention module. */
+.content-retention .cr-fit {
+    width: 1%;
+    white-space: nowrap;
+}
+
+.content-retention .cr-fill {
+    max-width: 0;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.content-retention .cr-wide {
+    min-width: 14em;
+}
+
+.content-retention .cr-days {
+    max-width: 14em;
+}
+
+.content-retention .cr-filter {
+    width: 18em;
+}
+
+.content-retention .cr-types {
+    max-height: 16em;
+    overflow-y: auto;
+}

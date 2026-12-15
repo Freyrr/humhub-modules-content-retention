@@ -21,9 +21,6 @@ class Statistics
     /** A run older than this means the cron jobs or the queue do not run. */
     public const STALE_RUN_HOURS = 48;
 
-    /** Content still in the HumHub trash this long after the hand-over means the purge of HumHub does not run (the warning says "two days"). */
-    public const STALE_TRASH_HOURS = 48;
-
     /** Failed attempts after which the administrator is warned. */
     public const FAILED_ATTEMPTS_WARNING = 3;
 
@@ -31,7 +28,7 @@ class Statistics
     public const VETO_RUNS = 30;
 
     /** First migration of the module: when it was applied, the module was installed. */
-    public const FIRST_MIGRATION = 'm261202_000000_initial';
+    public const FIRST_MIGRATION = 'm261215_000000_initial';
 
     private Module $module;
 
@@ -105,17 +102,9 @@ class Statistics
         }
         $duration = $last?->getDuration();
         if ($duration !== null && $duration > $this->module->slowRunMinutes * 60) {
-            $warnings[] = Yii::t('ContentRetentionModule.base', 'The last run took {minutes} minutes. Lower "Most content handled per daily run" or the number of reference columns, or run it at a quieter time.', [
+            $warnings[] = Yii::t('ContentRetentionModule.base', 'The last run took {minutes} minutes. Lower "Most content handled per space and daily run" or the number of reference columns, or run it at a quieter time.', [
                 'minutes' => (int)round($duration / 60),
             ]);
-        }
-
-        $waiting = (int)RetentionItem::find()
-            ->where(['status' => RetentionItem::STATUS_TRASHED])
-            ->andWhere(['<', 'handed_at', date('Y-m-d H:i:s', time() - self::STALE_TRASH_HOURS * 3600)])
-            ->count();
-        if ($waiting > 0) {
-            $warnings[] = Yii::t('ContentRetentionModule.base', '{count} content were handed to HumHub for deletion more than two days ago and HumHub has not deleted them yet. Check that the cron jobs of HumHub run.', ['count' => $waiting]);
         }
 
         $failed = (int)RetentionItem::find()
@@ -123,7 +112,7 @@ class Statistics
             ->andWhere(['>=', 'attempts', self::FAILED_ATTEMPTS_WARNING])
             ->count();
         if ($failed > 0) {
-            $warnings[] = Yii::t('ContentRetentionModule.base', '{count} content could not be handed to HumHub for {attempts} runs or more and stay in the trash: see the reason in the Trash tab.', [
+            $warnings[] = Yii::t('ContentRetentionModule.base', '{count} content could not be deleted for {attempts} runs or more and stay listed: see the Spaces tab.', [
                 'count' => $failed,
                 'attempts' => self::FAILED_ATTEMPTS_WARNING,
             ]);
@@ -135,7 +124,7 @@ class Statistics
     /**
      * Totals per month, most recent first.
      *
-     * @return array<int, array{month: string, runs: int, marked: int, trashed: int, deleted: int, restored: int, files_count: int, files_size: int}>
+     * @return array<int, array{month: string, runs: int, listed: int, handed: int, deleted: int, restored: int, files_count: int, files_size: int}>
      */
     public function monthly(int $months = 12): array
     {
@@ -143,7 +132,7 @@ class Statistics
         // which differs between databases. There is one run per day, so at
         // most a few hundred rows are read.
         $since = date('Y-m-01 00:00:00', strtotime(date('Y-m-01') . ' -' . max(0, $months - 1) . ' months'));
-        $columns = ['marked', 'trashed', 'deleted', 'restored', 'files_count', 'files_size'];
+        $columns = ['listed', 'handed', 'deleted', 'restored', 'files_count', 'files_size'];
         $runs = (new Query())
             ->select(array_merge(['started_at'], $columns))
             ->from(RetentionRun::tableName())

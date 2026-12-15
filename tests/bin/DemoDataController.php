@@ -12,7 +12,6 @@ use humhub\modules\content\models\Content;
 use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\Module;
-use humhub\modules\contentRetention\services\DailyRun;
 use humhub\modules\contentRetention\services\RetentionService;
 use humhub\modules\file\models\FileContent;
 use humhub\modules\post\models\Post;
@@ -30,9 +29,10 @@ use yii\console\ExitCode;
  * tests/bin/dev-setup.sh; never shipped with the module.
  *
  * Creates spaces, users and posts of a small organisation over the last
- * three years, runs the module for real (quarantine, hand-over to the
- * HumHub trash, deletion by HumHub, restore, trash) and adds a history of
- * daily runs for the statistics.
+ * three years, enables the module in the spaces, runs it for real (listing,
+ * deletion the normal way, purge by HumHub, content kept by a space
+ * administrator, content taken back) and adds a history of daily runs for
+ * the statistics.
  */
 class DemoDataController extends Controller
 {
@@ -98,14 +98,21 @@ class DemoDataController extends Controller
         $this->post($community, $giulia, 8, 'Christmas dinner on 18 December, please sign up by Friday.');
         $this->post($announcements, $admin, 3, 'Reminder: update your profile picture before the new directory goes live.');
 
-        // The age rule in "delete" mode, with a trash of 14 days.
+        // The space modules: enabled in the three spaces, Community with
+        // its own rule. The global rule deletes after a notice period.
         $settings = $module->settings;
-        $settings->set('mode', Module::MODE_PURGE);
-        $settings->set('spaceScope', Module::SCOPE_ALL);
+        $settings->set('mode', Module::MODE_DELETE);
         $settings->set('retentionDays', 365);
-        $settings->set('quarantineDays', 30);
-        $settings->set('trashDays', 14);
+        $settings->set('minRetentionDays', 180);
+        $settings->set('noticeDays', 30);
+        $settings->set('minNoticeDays', 14);
         $settings->set('protectedTopics', 'Policy');
+        foreach ([$projects, $announcements, $community] as $space) {
+            $space->moduleManager->enable('content-retention');
+        }
+        $own = $settings->contentContainer($community);
+        $own->set('retentionDays', 730);
+        $own->set('noticeDays', 21);
 
         // A history of daily runs for the statistics (before the real ones).
         $this->runHistory(150);
@@ -113,53 +120,36 @@ class DemoDataController extends Controller
         $service = new RetentionService($module);
         $service->run();
 
-        // Spread the quarantine dates, as if marked over the last weeks.
-        $items = RetentionItem::find()->where(['status' => RetentionItem::STATUS_QUARANTINED])->orderBy(['id' => SORT_ASC])->all();
+        // Spread the listing dates, as if listed over the last weeks.
+        $items = RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->orderBy(['id' => SORT_ASC])->all();
         foreach ($items as $i => $item) {
-            $marked = time() - (28 - 2 * $i) * self::DAY - 3 * 3600;
+            $listed = time() - (28 - 2 * $i) * self::DAY - 3 * 3600;
             $item->updateAttributes([
-                'marked_at' => date('Y-m-d H:i:s', $marked),
-                'purge_after' => date('Y-m-d H:i:s', $marked + 30 * self::DAY),
+                'listed_at' => date('Y-m-d H:i:s', $listed),
+                'notified_at' => date('Y-m-d H:i:s', $listed),
+                'delete_after' => date('Y-m-d H:i:s', $listed + 30 * self::DAY),
             ]);
         }
 
-        // Three are due: handed to the HumHub trash, deleted by HumHub the
-        // following night, confirmed by the next run.
-        RetentionItem::updateAll(['purge_after' => date('Y-m-d H:i:s', time() - self::DAY)], ['id' => array_map(static fn($item) => $item->id, array_slice($items, 0, 3))]);
-        $service->handOverDue(10);
+        // Three are due: deleted the normal way by the next run, purged by
+        // HumHub the following night; one of them is taken back before.
+        RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', time() - self::DAY)], ['id' => array_map(static fn($item) => $item->id, array_slice($items, 0, 3))]);
+        $service->run();
+        Content::updateAll(['state' => Content::STATE_PUBLISHED], ['id' => $items[2]->content_id]);
         (new PurgeDeletedContents())->run();
-        $service->confirmDeleted();
 
-        // An administrator restores one of them.
-        $service->restore(RetentionItem::findOne($items[3]->id), $admin->id);
-
-        // A user deletes a post: it waits in the trash of the module.
-        $this->as($giulia);
-        $mistake = $this->post($community, $giulia, 2, 'Draft: party playlist (posted in the wrong space, sorry)');
-        $mistake->delete();
-        $this->as($admin);
+        // A space administrator keeps one.
+        $service->keep(RetentionItem::findOne($items[3]->id), $admin->id);
 
         // The latest daily run.
         $service->run();
 
-        // For the summary of the preview: the two biggest content of the
-        // trash are one due before the next daily run, one already handed to HumHub and
-        // waiting for the next daily run.
-        $waiting = RetentionItem::find()
-            ->where(['status' => RetentionItem::STATUS_QUARANTINED, 'reason' => RetentionItem::REASON_AGE])
-            ->orderBy(['files_size' => SORT_DESC, 'id' => SORT_ASC])
-            ->limit(2)
-            ->all();
-        RetentionItem::updateAll(['purge_after' => date('Y-m-d H:i:s', DailyRun::next() - 3600)], ['id' => $waiting[0]->id]);
-        RetentionItem::updateAll(['purge_after' => date('Y-m-d H:i:s', time() - 3600)], ['id' => $waiting[1]->id]);
-        $service->handOverDue(1);
-
         // Old content created after the run: the preview shows what the
         // next run would do with it.
-        $this->post($community, $marco, 600, 'Car pooling from the station for the summer event.');
+        $this->post($community, $marco, 800, 'Car pooling from the station for the summer event.');
         $this->post($projects, $giulia, 560, 'Feedback form of the 2024 conference.', 'conference-feedback.pdf');
         $this->post($announcements, $admin, 540, 'The printer on the second floor is out of order until Monday.');
-        $this->post($community, $giulia, 520, 'Recipe of the lemon cake from the summer party, as promised.');
+        $this->post($community, $giulia, 900, 'Recipe of the lemon cake from the summer party, as promised.');
 
         // Much older content, years back, with every outcome of the checks.
         $this->post($announcements, $admin, 2950, 'Rules for booking the meeting rooms (first version).');
@@ -251,11 +241,11 @@ class DemoDataController extends Controller
      */
     private function runHistory(int $days): void
     {
-        $reasons = ['Referenced in post', 'Referenced in comment', 'Protected topic', 'Reported', 'New comments'];
+        $reasons = ['Referenced in post', 'Referenced in comment', 'Protected topic', 'Reported', 'New activity'];
         for ($day = $days; $day >= 1; $day--) {
             $start = strtotime(date('Y-m-d 03:00:00', time() - $day * self::DAY)) + mt_rand(0, 600);
-            $marked = mt_rand(0, 14);
-            $deleted = mt_rand(0, 12);
+            $listed = mt_rand(0, 14);
+            $deleted = $day > 100 ? 0 : mt_rand(0, 12);
             $vetoes = [];
             foreach ($reasons as $reason) {
                 if (mt_rand(0, 3) === 0) {
@@ -266,16 +256,18 @@ class DemoDataController extends Controller
                 'started_at' => date('Y-m-d H:i:s', $start),
                 'finished_at' => date('Y-m-d H:i:s', $start + mt_rand(4, 95)),
                 'trigger' => RetentionRun::TRIGGER_CRON,
-                'mode' => $day > 100 ? Module::MODE_MARK : Module::MODE_PURGE,
-                'checked' => $marked + array_sum($vetoes),
-                'marked' => $marked,
+                'mode' => $day > 100 ? Module::MODE_LIST : Module::MODE_DELETE,
+                'spaces' => 3,
+                'checked' => $listed + array_sum($vetoes),
+                'listed' => $listed,
                 'vetoed' => array_sum($vetoes),
-                'trashed' => $day > 100 ? 0 : $deleted,
-                'deleted' => $day > 100 ? 0 : max(0, $deleted - mt_rand(0, 2)),
-                'restored' => mt_rand(0, 9) === 0 ? 1 : 0,
+                'handed' => $deleted,
                 'kept' => mt_rand(0, 6) === 0 ? 1 : 0,
-                'files_count' => $day > 100 ? 0 : $deleted * mt_rand(0, 2),
-                'files_size' => $day > 100 ? 0 : $deleted * mt_rand(200_000, 9_000_000),
+                'deleted' => max(0, $deleted - mt_rand(0, 2)),
+                'restored' => mt_rand(0, 19) === 0 ? 1 : 0,
+                'notified' => $listed > 0 ? mt_rand(1, 3) : 0,
+                'files_count' => $deleted * mt_rand(0, 2),
+                'files_size' => $deleted * mt_rand(200_000, 9_000_000),
                 'vetoes' => $vetoes === [] ? null : json_encode($vetoes),
             ]))->save(false);
         }

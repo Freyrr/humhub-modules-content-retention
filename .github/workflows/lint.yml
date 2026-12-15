@@ -22,12 +22,5 @@ jobs:
       - name: Check the syntax of every PHP file
         run: find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
 
-      - name: Check that the translations have the same keys
-        run: |
-          php -r '
-            $en = array_keys(require "messages/en/base.php");
-            foreach (glob("messages/*/base.php") as $file) {
-                $keys = array_keys(require $file);
-                $diff = array_merge(array_diff($en, $keys), array_diff($keys, $en));
-                if ($diff) { fwrite(STDERR, "$file: " . implode(" | ", $diff) . "\n"); exit(1); }
-            }'
+      - name: Check that every language translates the texts of the module
+        run: php tests/bin/check-translations.php

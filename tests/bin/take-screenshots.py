@@ -1,4 +1,4 @@
-"""Marketplace screenshots of the module page, from the development HumHub
+"""Marketplace screenshots of the module pages, from the development HumHub
 of tests/docker-compose.yml filled by tests/bin/dev-setup.sh.
 
 Usage, from the module root (Chrome and selenium needed):
@@ -28,11 +28,13 @@ COMPOSE = ['docker', 'compose', '-f', 'tests/docker-compose.yml', 'exec', '-T', 
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 TAB_SELECTOR = 'ul.nav-tabs.tab-menu a.nav-link[data-bs-toggle="tab"]'
 
-TABS = ['settings', 'trash', 'log', 'statistics']
+TABS = ['settings', 'spaces', 'log', 'statistics']
 LANGS = {
-    'en': {'chrome': 'en-US', 'labels': ['Settings', 'Trash', 'Log', 'Statistics']},
-    'it': {'chrome': 'it-IT', 'labels': ['Impostazioni', 'Cestino', 'Registro', 'Statistiche']},
+    'en': {'chrome': 'en-US', 'labels': ['Settings', 'Spaces', 'Log', 'Statistics']},
+    'it': {'chrome': 'it-IT', 'labels': ['Impostazioni', 'Spazi', 'Registro', 'Statistiche']},
 }
+# The page of the module in a space of the demo data.
+SPACE_URL = BASE + '/s/announcements/content-retention/space'
 
 
 def set_user_language(code):
@@ -41,7 +43,7 @@ def set_user_language(code):
 
 
 def tab_labels(driver):
-    # Without the counter of the Trash tab, "Trash (5)".
+    # Without the counter of the Spaces tab, "Spaces (3)".
     return [re.sub(r'\s*\(\d+\)$', '', el.text.strip())
             for el in driver.find_elements(By.CSS_SELECTOR, TAB_SELECTOR)]
 
@@ -106,6 +108,13 @@ def run(lang, out_dir):
         if '/admin/preview' not in d.current_url:
             raise RuntimeError(f'The preview button did not open the preview: {d.current_url}')
         shoot(d, str(out_dir / 'preview.png'))
+
+        # The list of a space, as its administrators see it.
+        d.get(SPACE_URL)
+        time.sleep(3)
+        if not d.find_elements(By.CSS_SELECTOR, 'a[href*="/content-retention/space/keep"], [data-action-url*="content-retention"], button[data-action-click], a[data-action-click]'):
+            print(lang, 'warning: no keep button found on the page of the space')
+        shoot(d, str(out_dir / 'space.png'))
     finally:
         d.quit()
 

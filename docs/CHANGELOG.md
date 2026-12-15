@@ -1,18 +1,26 @@
 Changelog
 =========
 
+1.1.0 (Unreleased)
+------------------
+The module works in the spaces, with a notice period and the normal deletion
+of HumHub, as agreed with the reviewers of the Marketplace. Version 1.0.0 was
+never published: there is no upgrade path from it.
+
+- **A module of the space:** enabled by the space administrators, or by the system administrators for every space with *Always activated*. User profiles are left out.
+- **Notice period:** old content is listed as due for deletion on a page of the space, for its administrators only, and stays visible as before. The administrators are notified and can keep any content; content they kept is never listed again, unless they allow it again.
+- **Normal deletion:** at the end of the notice period the content is checked again and deleted the normal way of HumHub, as when a user deletes it; HumHub purges it at its daily run, or a recycle bin module keeps it longer. The module has no trash and no content state of its own any more.
+- **Limits:** the system administrators set the defaults of the spaces and the limits they cannot go beyond (lowest and highest age, shortest notice period, content types); each space chooses its values within them.
+- **Activity** also counts likes (of the content and of its comments). Content edited, commented or liked during the notice period is kept.
+- Administration: tabs *Settings*, *Spaces*, *Log*, *Statistics*; the lists show no text of content.
+- Fix: the text and the link of a content are shown only to administrators who may see it in HumHub, also in private spaces.
+- Fix: content linked from a private message (Mail module) or from a custom page made from a template is protected.
+- Chg: the texts of content are shown as plain text; readable names of content types; HumHub widgets, icons and confirmation dialogs; the script of the pages is an asset.
+- Chg: console commands `simulate [--space=<guid>]`, `run`, `keep`, `status`.
+- Chg: a change of the settings is logged at info level; the README lists the personal data the module stores.
+- Chg: design, cases, tests and development environment are in `docs/DEVELOPER.md`.
+
 1.0.0 (December 3, 2026)
 ------------------------
-First version.
-
-- **Age rule, in steps:** content older than a configurable age (from its creation or its last activity) is moved to the trash of the module, where it is hidden from streams and search at once and can be restored. After its days in the trash it is checked again and handed to HumHub, which deletes it at its next daily run with its comments, likes, files, activities and notifications. The module never deletes content itself.
-- **Scope:** content types, all or selected spaces, spaces never touched, user profiles, archived content.
-- **Conservative checks:** pinned, reported, archived content, protected topics, content referenced by other content or comments (permalink and page URL), new comments while in the trash, structural content types (folders, galleries, pages, wiki pages). Content kept by a check is checked again after about a month, or right after the settings are saved.
-- **Content deleted by users** can stay in the same trash for a configurable number of days and be restored from the Trash tab, instead of being purged at the next daily run of HumHub.
-- **Modes:** simulation (the default), trash only (never delete), trash and deletion. A preview shows what the rule would do now, with a summary: content and files it would move to the trash, content the next daily run hands to HumHub, the space freed and the date of the next daily run of HumHub.
-- **Statistics:** every run is recorded with its counters and duration; totals per month, reasons why content was kept, space freed. Warnings when the cron jobs or the purge of HumHub do not run, when a run fails or is slow, and when content cannot be handed over.
-- **Safe by design:** moving content to the trash and handing it to HumHub lock the content row and leave alone content changed in the meantime (a restore during the checks wins); an error keeps the content hidden in the trash and it is tried again later; disabling the module empties its trash, putting old content back as it was.
-- **Log** of the content that left the trash, filtered by status and reason, without the text of deleted content; changes of the settings are logged.
-- **Settings page** that explains the steps and the setting behind each one, a summary that follows the fields while they change, and a button that puts back the default values.
-- Console commands (`content-retention/simulate`, `run`, `status`, `restore`).
-- Translations: English, Italian, German, French, Spanish, Portuguese and Chinese (simplified).
+First version, submitted to the Marketplace and not published: old content
+moved to a trash of the module, then handed to HumHub for deletion.

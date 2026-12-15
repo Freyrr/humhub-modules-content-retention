@@ -8,32 +8,33 @@ namespace contentRetention\unit;
 
 use contentRetention\RetentionTestCase;
 use humhub\modules\contentRetention\models\ConfigureForm;
+use humhub\modules\contentRetention\models\SpaceSettingsForm;
 use humhub\modules\contentRetention\models\ContentCheck;
 use humhub\modules\contentRetention\Module;
 use humhub\modules\post\models\Post;
 use humhub\modules\space\models\Space;
 
 /**
- * The settings form: defaults, validation, saving.
+ * The settings forms: the global one of the system administrators and the
+ * one of each space, within the global limits.
  */
 class ConfigureFormTest extends RetentionTestCase
 {
     public function testDefaultsAreSafe(): void
     {
-        foreach (['mode', 'spaceScope', 'retentionDays', 'trashDays'] as $name) {
+        foreach (self::SETTINGS as $name) {
             $this->module()->settings->delete($name);
         }
 
         $form = new ConfigureForm($this->module());
 
         $this->assertSame(Module::MODE_SIMULATE, $form->mode);
-        $this->assertSame(Module::SCOPE_NONE, $form->spaceScope);
         $this->assertSame(Module::AGE_ACTIVITY, $form->ageBasis);
         $this->assertSame([Post::class], $form->contentTypes);
-        $this->assertFalse($form->includeProfiles);
         $this->assertTrue($form->excludeArchived);
-        $this->assertSame(0, $form->trashDays);
-        $this->assertFalse($this->module()->hasAgeScope());
+        $this->assertSame(Module::DEFAULT_RETENTION_DAYS, $form->retentionDays);
+        $this->assertSame(Module::DEFAULT_NOTICE_DAYS, $form->noticeDays);
+        $this->assertGreaterThanOrEqual(Module::MIN_NOTICE_DAYS, $form->minNoticeDays);
     }
 
     /**
@@ -42,38 +43,50 @@ class ConfigureFormTest extends RetentionTestCase
      */
     public function testDefaultValuesAreTheOnesOfAFreshInstall(): void
     {
-        foreach (array_keys(ConfigureForm::defaultValues()) as $name) {
+        foreach (self::SETTINGS as $name) {
             $this->module()->settings->delete($name);
         }
         $form = new ConfigureForm($this->module());
 
         $this->assertEquals(ConfigureForm::defaultValues(), $form->getAttributes(array_keys(ConfigureForm::defaultValues())));
-        $this->assertSame(array_keys(ConfigureForm::defaultValues()), array_keys(array_intersect_key($form->getAttributes(), ConfigureForm::defaultValues())), 'Every field has a default value.');
-        $this->assertCount(count($form->attributes()), ConfigureForm::defaultValues());
+        $this->assertCount(count($form->attributes()), ConfigureForm::defaultValues(), 'Every field has a default value.');
+        $this->assertEqualsCanonicalizing(self::SETTINGS, array_keys(ConfigureForm::defaultValues()), 'The tests reset every setting.');
 
-        // Saved as they are, the default values are valid.
         $saved = new ConfigureForm($this->module());
         $saved->setAttributes(ConfigureForm::defaultValues());
         $this->assertTrue($saved->validate(), json_encode($saved->getErrors()));
     }
 
-    public function testSelectedSpacesNeedAtLeastOneSpace(): void
-    {
-        $form = $this->form(['spaceScope' => Module::SCOPE_SELECTED, 'spaceGuids' => []]);
-
-        $this->assertFalse($form->validate());
-        $this->assertTrue($form->hasErrors('spaceGuids'));
-    }
-
     public function testLimits(): void
     {
         $this->assertFalse($this->form(['retentionDays' => Module::MIN_RETENTION_DAYS - 1])->validate());
-        $this->assertFalse($this->form(['quarantineDays' => Module::MIN_QUARANTINE_DAYS - 1])->validate());
-        $this->assertFalse($this->form(['trashDays' => -1])->validate());
+        $this->assertFalse($this->form(['minNoticeDays' => Module::MIN_NOTICE_DAYS - 1])->validate());
         $this->assertFalse($this->form(['maxPerRun' => 0])->validate());
         $this->assertFalse($this->form(['maxPerRun' => 10001])->validate());
         $this->assertFalse($this->form(['mode' => 'delete-everything'])->validate());
         $this->assertTrue($this->form([])->validate());
+    }
+
+    public function testTheDefaultsMustBeWithinTheLimits(): void
+    {
+        $this->assertTrue($this->form(['minRetentionDays' => 100, 'retentionDays' => 100, 'maxRetentionDays' => 0])->validate());
+        $this->assertTrue($this->form(['minRetentionDays' => 100, 'retentionDays' => 200, 'maxRetentionDays' => 200])->validate());
+
+        $form = $this->form(['minRetentionDays' => 100, 'retentionDays' => 90]);
+        $this->assertFalse($form->validate());
+        $this->assertTrue($form->hasErrors('retentionDays'));
+
+        $form = $this->form(['minRetentionDays' => 100, 'retentionDays' => 300, 'maxRetentionDays' => 200]);
+        $this->assertFalse($form->validate());
+        $this->assertTrue($form->hasErrors('retentionDays'));
+
+        $form = $this->form(['minRetentionDays' => 100, 'retentionDays' => 100, 'maxRetentionDays' => 50]);
+        $this->assertFalse($form->validate());
+        $this->assertTrue($form->hasErrors('maxRetentionDays'));
+
+        $form = $this->form(['minNoticeDays' => 20, 'noticeDays' => 10]);
+        $this->assertFalse($form->validate());
+        $this->assertTrue($form->hasErrors('noticeDays'));
     }
 
     public function testStructuralTypesCannotBeChosen(): void
@@ -94,34 +107,32 @@ class ConfigureFormTest extends RetentionTestCase
         ContentCheck::remember($archived, 'Archived', 30);
         ContentCheck::rememberError($failed, 'Broken', 30);
         ContentCheck::remember($referenced, 'Referenced in post', 30);
-        $guid = Space::findOne(['id' => 2])->guid;
 
         $form = $this->form([
-            'mode' => Module::MODE_PURGE,
+            'mode' => Module::MODE_DELETE,
             'retentionDays' => 400,
+            'minRetentionDays' => 200,
+            'maxRetentionDays' => 1000,
+            'noticeDays' => 45,
+            'minNoticeDays' => 15,
             'ageBasis' => Module::AGE_CREATED,
-            'spaceScope' => Module::SCOPE_SELECTED,
-            'spaceGuids' => [$guid],
-            'includeProfiles' => '1',
             'excludeArchived' => '0',
             'protectedTopics' => ' Keep , Archive,, Keep ',
-            'quarantineDays' => 60,
-            'trashDays' => 14,
             'maxPerRun' => 500,
             'logRetentionDays' => 90,
         ]);
-        $this->assertTrue($form->save());
+        $this->assertTrue($form->save(), json_encode($form->getErrors()));
 
         $module = $this->module();
-        $this->assertSame(Module::MODE_PURGE, $module->getMode());
+        $this->assertSame(Module::MODE_DELETE, $module->getMode());
         $this->assertSame(400, $module->getRetentionDays());
+        $this->assertSame(200, $module->getMinRetentionDays());
+        $this->assertSame(1000, $module->getMaxRetentionDays());
+        $this->assertSame(45, $module->getNoticeDays());
+        $this->assertSame(15, $module->getMinNoticeDays());
         $this->assertSame(Module::AGE_CREATED, $module->getAgeBasis());
-        $this->assertSame([$guid], $module->getSpaceGuids());
-        $this->assertTrue($module->getIncludeProfiles());
         $this->assertFalse($module->getExcludeArchived());
         $this->assertSame(['Keep', 'Archive'], $module->getProtectedTopics());
-        $this->assertSame(60, $module->getQuarantineDays());
-        $this->assertSame(14, $module->getTrashDays());
         $this->assertSame(500, $module->getMaxPerRun());
         $this->assertSame(90, $module->getLogRetentionDays());
         // Topics and archived changed, errors are always tried again; a
@@ -145,9 +156,9 @@ class ConfigureFormTest extends RetentionTestCase
     {
         ContentCheck::remember((int)$this->oldPost()->content->id, 'Test', 30);
 
-        $this->assertFalse($this->form(['retentionDays' => 1, 'mode' => Module::MODE_PURGE])->save());
+        $this->assertFalse($this->form(['retentionDays' => 1, 'mode' => Module::MODE_DELETE])->save());
 
-        $this->assertSame(Module::MODE_MARK, $this->module()->getMode());
+        $this->assertSame(Module::MODE_LIST, $this->module()->getMode());
         $this->assertTrue(ContentCheck::find()->exists());
     }
 
@@ -156,18 +167,72 @@ class ConfigureFormTest extends RetentionTestCase
      */
     public function testSummarySaysWhatTheSettingsDo(): void
     {
-        $summary = $this->form(['mode' => Module::MODE_SIMULATE, 'trashDays' => 0])->summary();
+        $summary = $this->form(['mode' => Module::MODE_SIMULATE])->summary();
         $this->assertStringContainsString('Simulation', $summary);
-        $this->assertStringContainsString('at its next daily run', $summary);
 
-        $summary = $this->form(['mode' => Module::MODE_PURGE, 'retentionDays' => 400, 'quarantineDays' => 20, 'ageBasis' => Module::AGE_CREATED, 'trashDays' => 14])->summary();
+        $summary = $this->form(['mode' => Module::MODE_DELETE, 'retentionDays' => 400, 'noticeDays' => 20, 'ageBasis' => Module::AGE_CREATED,
+            'minRetentionDays' => 100, 'maxRetentionDays' => 800, 'minNoticeDays' => 14])->summary();
         $this->assertStringContainsString('created more than 400 days ago', $summary);
-        $this->assertStringContainsString('stays there 20 days and is then deleted', $summary);
-        $this->assertStringContainsString('stays in the trash 14 days', $summary);
+        $this->assertStringContainsString('deleted 20 days later', $summary);
+        $this->assertStringContainsString('from 100 to 800 days', $summary);
+        $this->assertStringContainsString('at least 14 days', $summary);
 
-        $summary = $this->form(['mode' => Module::MODE_MARK, 'retentionDays' => 365, 'ageBasis' => Module::AGE_ACTIVITY])->summary();
+        $summary = $this->form(['mode' => Module::MODE_LIST, 'retentionDays' => 365, 'ageBasis' => Module::AGE_ACTIVITY, 'maxRetentionDays' => 0])->summary();
         $this->assertStringContainsString('no activity for 365 days', $summary);
         $this->assertStringContainsString('nothing is deleted', $summary);
+        $this->assertStringContainsString('an age of at least', $summary);
+    }
+
+    public function testSpaceFormUsesTheGlobalValuesUntilChanged(): void
+    {
+        $space = $this->space();
+        $form = new SpaceSettingsForm($this->module(), $space);
+
+        $this->assertFalse($form->isCustomized());
+        $this->assertSame(365, $form->retentionDays);
+        $this->assertSame(30, $form->noticeDays);
+        $this->assertSame([Post::class], $form->contentTypes);
+
+        $form->retentionDays = 500;
+        $form->noticeDays = 40;
+        $form->contentTypes = [];
+        $this->assertTrue($form->save(), json_encode($form->getErrors()));
+
+        $rule = $this->module()->getRule($space);
+        $this->assertSame(500, $rule->retentionDays);
+        $this->assertSame(40, $rule->noticeDays);
+        $this->assertSame([], $rule->contentTypes);
+        $this->assertTrue((new SpaceSettingsForm($this->module(), $space))->isCustomized());
+
+        // Back to the global values, which it follows from now on.
+        $form->reset();
+        $this->module()->settings->set('retentionDays', 700);
+        $this->assertFalse((new SpaceSettingsForm($this->module(), $space))->isCustomized());
+        $this->assertSame(700, $this->module()->getRule($space)->retentionDays);
+    }
+
+    public function testSpaceFormStaysWithinTheLimits(): void
+    {
+        $this->module()->settings->set('minRetentionDays', 180);
+        $this->module()->settings->set('maxRetentionDays', 400);
+        $this->module()->settings->set('minNoticeDays', 20);
+        $form = new SpaceSettingsForm($this->module(), $this->space());
+
+        foreach ([['retentionDays', 179], ['retentionDays', 401], ['noticeDays', 19]] as [$name, $value]) {
+            $form->retentionDays = 365;
+            $form->noticeDays = 30;
+            $form->$name = $value;
+            $this->assertFalse($form->validate(), "$name $value");
+            $this->assertTrue($form->hasErrors($name));
+        }
+
+        // Only the types the system administrators allow.
+        $form->retentionDays = 365;
+        $form->noticeDays = 30;
+        $form->contentTypes = ['humhub\modules\some\models\Other'];
+        $this->assertFalse($form->validate());
+        $this->assertTrue($form->hasErrors('contentTypes'));
+        $this->assertSame([Post::class], array_keys($form->contentTypeOptions()));
     }
 
     private function form(array $values): ConfigureForm

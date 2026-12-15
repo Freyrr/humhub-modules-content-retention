@@ -6,11 +6,10 @@
 
 namespace humhub\modules\contentRetention;
 
-use humhub\modules\content\components\ContentActiveRecord;
-use humhub\modules\content\components\ContentContainerActiveRecord;
-use humhub\modules\content\services\ContentStateService;
 use humhub\modules\contentRetention\jobs\RetentionRunJob;
-use humhub\modules\contentRetention\services\RetentionService;
+use humhub\modules\contentRetention\models\RetentionItem;
+use humhub\modules\space\widgets\HeaderControlsMenu;
+use humhub\modules\ui\menu\MenuLink;
 use Throwable;
 use Yii;
 use yii\base\Event;
@@ -24,51 +23,28 @@ use yii\base\Event;
  */
 class Events
 {
-    public static function onContentStateServiceInit(Event $event): void
-    {
-        try {
-            if ($event->sender instanceof ContentStateService && self::getModule() !== null) {
-                $event->sender->allowState(Module::STATE_QUARANTINE);
-            }
-        } catch (Throwable $e) {
-            self::logError($e);
-        }
-    }
-
     /**
-     * Content deleted by a user: with a trash period, it is moved from the
-     * HumHub trash (purged at the next daily run of HumHub) to the quarantine.
+     * The list of the content due for deletion, in the menu of the space
+     * for its administrators.
      */
-    public static function onContentAfterSoftDelete(Event $event): void
+    public static function onSpaceHeaderControlsMenuInit(Event $event): void
     {
         try {
+            $menu = $event->sender;
             $module = self::getModule();
-            if ($module === null || $module->getTrashDays() < 1) {
+            if ($module === null || !$menu instanceof HeaderControlsMenu || !$menu->space->isAdmin()
+                || !$module->isEnabledIn($menu->space)) {
                 return;
             }
-            $record = $event->sender;
-            if ($record instanceof ContentActiveRecord) {
-                (new RetentionService($module))->keepInTrash($record);
-            }
-        } catch (Throwable $e) {
-            self::logError($e);
-        }
-    }
-
-    /**
-     * A space or a user was deleted: its content in the quarantine goes
-     * back to the HumHub trash, so that it is purged and never restored
-     * without its container (content without a container is visible to
-     * every user).
-     */
-    public static function onContainerAfterDelete(Event $event): void
-    {
-        try {
-            $module = self::getModule();
-            $container = $event->sender;
-            if ($module !== null && $container instanceof ContentContainerActiveRecord && $container->contentcontainer_id) {
-                (new RetentionService($module))->releaseContainer((int)$container->contentcontainer_id);
-            }
+            $due = (int)RetentionItem::find()
+                ->where(['contentcontainer_id' => $menu->space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
+                ->count();
+            $menu->addEntry(new MenuLink([
+                'label' => Yii::t('ContentRetentionModule.base', 'Due for deletion') . ($due > 0 ? ' (' . $due . ')' : ''),
+                'url' => $menu->space->createUrl('/content-retention/space'),
+                'icon' => 'clock-o',
+                'sortOrder' => 450,
+            ]));
         } catch (Throwable $e) {
             self::logError($e);
         }

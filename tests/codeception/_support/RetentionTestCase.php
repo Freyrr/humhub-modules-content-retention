@@ -22,30 +22,33 @@ use tests\codeception\_support\HumHubDbTestCase;
 use Yii;
 
 /**
- * Base of the unit tests: settings of the module for the age rule (quarantine
- * only, all spaces, 365 days, no trash), empty module tables, and helpers to
+ * Base of the unit tests: the module enabled in space 2 in the mode that
+ * lists, 365 days and 30 days of notice, empty module tables, and helpers to
  * create old posts, comments and files.
  */
 abstract class RetentionTestCase extends HumHubDbTestCase
 {
     protected const OLD = '2020-01-01 10:00:00';
 
-    /** Every setting of the module, reset after each test. */
-    private const SETTINGS = ['mode', 'retentionDays', 'ageBasis', 'contentTypes', 'spaceScope', 'spaceGuids', 'excludedSpaceGuids',
-        'includeProfiles', 'excludeArchived', 'protectedTopics', 'quarantineDays', 'trashDays', 'maxPerRun', 'logRetentionDays'];
+    /** Every global setting of the module, reset after each test. */
+    protected const SETTINGS = ['mode', 'retentionDays', 'minRetentionDays', 'maxRetentionDays', 'noticeDays', 'minNoticeDays',
+        'ageBasis', 'contentTypes', 'excludeArchived', 'protectedTopics', 'maxPerRun', 'logRetentionDays'];
+
+    /** Settings of a space. */
+    protected const SPACE_SETTINGS = ['retentionDays', 'noticeDays', 'contentTypes'];
 
     protected function _before()
     {
         parent::_before();
         $settings = $this->module()->settings;
-        $settings->set('mode', Module::MODE_MARK);
-        $settings->set('spaceScope', Module::SCOPE_ALL);
+        $settings->set('mode', Module::MODE_LIST);
         $settings->set('retentionDays', 365);
-        $settings->set('trashDays', 0);
+        $settings->set('noticeDays', 30);
         // The tables of the module are not part of the HumHub fixtures.
         ContentCheck::deleteAll();
         RetentionRun::deleteAll();
         RetentionItem::deleteAll();
+        $this->enableIn($this->space());
     }
 
     protected function _after()
@@ -53,7 +56,31 @@ abstract class RetentionTestCase extends HumHubDbTestCase
         foreach (self::SETTINGS as $name) {
             $this->module()->settings->delete($name);
         }
+        foreach (Space::find()->all() as $space) {
+            foreach (self::SPACE_SETTINGS as $name) {
+                $this->module()->settings->contentContainer($space)->delete($name);
+            }
+        }
+        Yii::$app->db->createCommand()->delete('contentcontainer_module', ['module_id' => 'content-retention'])->execute();
+        Yii::$app->runtimeCache->flush();
         parent::_after();
+    }
+
+    /** Space 2, where the module is enabled. */
+    protected function space(int $id = 2): Space
+    {
+        return Space::findOne(['id' => $id]);
+    }
+
+    protected function enableIn(Space $space): void
+    {
+        $space->moduleManager->enable('content-retention');
+        $this->assertTrue($this->module()->isEnabledIn(Space::findOne(['id' => $space->id])));
+    }
+
+    protected function rule(int $spaceId = 2): \humhub\modules\contentRetention\services\Rule
+    {
+        return $this->module()->getRule($this->space($spaceId));
     }
 
     /**

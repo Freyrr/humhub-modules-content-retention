@@ -7,6 +7,7 @@
 namespace humhub\modules\contentRetention\services;
 
 use humhub\modules\comment\models\Comment;
+use humhub\modules\like\models\Like;
 use humhub\modules\content\components\ContentActiveRecord;
 use humhub\modules\content\models\Content;
 use humhub\modules\contentRetention\Module;
@@ -16,13 +17,12 @@ use Yii;
 use yii\db\Query;
 
 /**
- * The checks that keep a content out of the age rule.
+ * The checks that keep a content out of the rule.
  *
- * They run when a content is selected and again right before it is
- * handed to the HumHub trash, because things change during the quarantine.
- * Every check is conservative: when in doubt, the content is kept. A check
- * that fails with an error also keeps the content: out of the quarantine
- * at selection time, in the quarantine at hand-over time.
+ * They run when a content is listed and again right before it is deleted,
+ * because things change during the notice period. Every check is
+ * conservative: when in doubt, the content is kept. A check that fails with
+ * an error also keeps the content.
  */
 class VetoChecker
 {
@@ -41,7 +41,7 @@ class VetoChecker
      * handle it.
      *
      * @param string|null $since only at deletion time: the content is kept
-     *        when it has comments written after this date
+     *        when it was edited, commented or liked after this date
      */
     public function check(Content $content, ?string $since = null): ?string
     {
@@ -67,19 +67,20 @@ class VetoChecker
         $fixed = [
             'Structural content type' => Yii::t('ContentRetentionModule.base', 'Structural content type'),
             'Content type not selected' => Yii::t('ContentRetentionModule.base', 'Content type not selected'),
-            'No space or profile' => Yii::t('ContentRetentionModule.base', 'No space or profile'),
+            'No space' => Yii::t('ContentRetentionModule.base', 'Not in a space'),
             'Pinned' => Yii::t('ContentRetentionModule.base', 'Pinned'),
             'Archived' => Yii::t('ContentRetentionModule.base', 'Archived'),
             'Content record not found' => Yii::t('ContentRetentionModule.base', 'Content record not found'),
-            'New comments' => Yii::t('ContentRetentionModule.base', 'New comments'),
+            'New activity' => Yii::t('ContentRetentionModule.base', 'Edited, commented or liked while listed'),
             'Reported' => Yii::t('ContentRetentionModule.base', 'Reported'),
             'Protected topic' => Yii::t('ContentRetentionModule.base', 'Protected topic'),
+            'No longer matches the rule' => Yii::t('ContentRetentionModule.base', 'No longer matches the rule'),
             'Deleted in the meantime' => Yii::t('ContentRetentionModule.base', 'Deleted in the meantime'),
-            'Space or profile deleted' => Yii::t('ContentRetentionModule.base', 'Space or profile deleted'),
-            'Module disabled' => Yii::t('ContentRetentionModule.base', 'Module disabled'),
-            'Taken out of the HumHub trash' => Yii::t('ContentRetentionModule.base', 'Taken back from HumHub before the deletion'),
-            'Content record not found; kept in the quarantine' => Yii::t('ContentRetentionModule.base', 'Content record not found; kept in the trash'),
-            'Could not hand over to the HumHub trash' => Yii::t('ContentRetentionModule.base', 'Could not be handed to HumHub for deletion'),
+            'Not published any more' => Yii::t('ContentRetentionModule.base', 'Not published any more'),
+            'Moved to another space' => Yii::t('ContentRetentionModule.base', 'Moved to another space'),
+            'Module disabled in the space' => Yii::t('ContentRetentionModule.base', 'Module disabled in the space'),
+            'Keeping withdrawn' => Yii::t('ContentRetentionModule.base', 'Keeping withdrawn'),
+            'Could not be deleted' => Yii::t('ContentRetentionModule.base', 'Could not be deleted'),
         ];
         if (isset($fixed[$text])) {
             return $fixed[$text];
@@ -90,24 +91,16 @@ class VetoChecker
                 'post' => Yii::t('ContentRetentionModule.base', 'Referenced in a post'),
                 'comment' => Yii::t('ContentRetentionModule.base', 'Referenced in a comment'),
                 'wiki_page_revision' => Yii::t('ContentRetentionModule.base', 'Referenced in a wiki page'),
-                'mail_message_entry' => Yii::t('ContentRetentionModule.base', 'Referenced in a message'),
+                'message_entry' => Yii::t('ContentRetentionModule.base', 'Referenced in a message'),
                 'custom_pages_page' => Yii::t('ContentRetentionModule.base', 'Referenced in a custom page'),
+                'custom_pages_template_element_content' => Yii::t('ContentRetentionModule.base', 'Referenced in a custom page'),
                 'gallery_gallery' => Yii::t('ContentRetentionModule.base', 'Cover of a gallery'),
             ];
 
             return $places[$m[1]] ?? Yii::t('ContentRetentionModule.base', 'Referenced in {place}', ['place' => $m[1]]);
         }
-        if (preg_match('/^Check failed, kept in the quarantine: (.*)$/s', $text, $m)) {
-            return Yii::t('ContentRetentionModule.base', 'Check failed, kept in the trash: {error}', ['error' => $m[1]]);
-        }
         if (str_starts_with($text, self::CHECK_FAILED)) {
             return Yii::t('ContentRetentionModule.base', 'Check failed: {error}', ['error' => substr($text, strlen(self::CHECK_FAILED))]);
-        }
-        if (preg_match('/^Put back outside the module \(state (-?\d+)\)$/', $text, $m)) {
-            return Yii::t('ContentRetentionModule.base', 'Put back outside the module (state {state})', ['state' => $m[1]]);
-        }
-        if (preg_match('/^Kept \((.+)\) but the state could not be restored$/s', $text, $m)) {
-            return Yii::t('ContentRetentionModule.base', 'Kept ({reason}) but the state could not be restored', ['reason' => self::label($m[1])]);
         }
 
         return $text;
@@ -132,7 +125,7 @@ class VetoChecker
             return 'Content type not selected';
         }
         if (empty($content->contentcontainer_id)) {
-            return 'No space or profile';
+            return 'No space';
         }
         if ((bool)$content->pinned) {
             return 'Pinned';
@@ -146,8 +139,8 @@ class VetoChecker
             // damaged: HumHub could not delete it properly.
             return 'Content record not found';
         }
-        if ($since !== null && $this->hasCommentsSince($content, $since)) {
-            return 'New comments';
+        if ($since !== null && $this->hasActivitySince($content, $since)) {
+            return 'New activity';
         }
         if ($this->isReported($content)) {
             return 'Reported';
@@ -163,12 +156,25 @@ class VetoChecker
         return null;
     }
 
-    private function hasCommentsSince(Content $content, string $since): bool
+    /**
+     * An edit, a comment or a like (of the content or of one of its
+     * comments) since the content was listed: someone still uses it.
+     */
+    private function hasActivitySince(Content $content, string $since): bool
     {
+        if (($content->updated_at !== null && $content->updated_at > $since)
+            || ($content->stream_sort_date !== null && $content->stream_sort_date > $since)) {
+            return true;
+        }
+
         return Comment::find()
-            ->where(['content_id' => $content->id])
-            ->andWhere(['OR', ['>=', 'created_at', $since], ['>=', 'updated_at', $since]])
-            ->exists();
+                ->where(['content_id' => $content->id])
+                ->andWhere(['OR', ['>=', 'created_at', $since], ['>=', 'updated_at', $since]])
+                ->exists()
+            || Like::find()
+                ->where(['content_id' => $content->id])
+                ->andWhere(['>=', 'created_at', $since])
+                ->exists();
     }
 
     /**
@@ -217,6 +223,10 @@ class VetoChecker
         $pagePattern = $this->pageUrlPattern($record);
         if ($pagePattern !== null) {
             $patterns[] = $pagePattern;
+            if (str_contains($pagePattern, '/')) {
+                // As written in a JSON column (pages made from a template).
+                $patterns[] = str_replace('/', '\\/', $pagePattern);
+            }
         }
         foreach ($files as $file) {
             $patterns[] = (string)$file['guid'];

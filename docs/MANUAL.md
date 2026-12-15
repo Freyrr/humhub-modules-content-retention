@@ -2,52 +2,72 @@
 
 ## How it works
 
-The module works in steps:
-
-1. Every day, old content that passes the checks is moved to the **trash of
-   the module**: it disappears from HumHub at once and can be restored from
-   the *Trash* tab. Content deleted by users goes there too, when *Content
-   deleted by users stays in the trash* is more than 0.
-2. It stays in the trash for the number of days set.
-3. Then it is checked again: content referenced, pinned or commented in the
-   meantime is put back, the rest is handed to HumHub for deletion.
-4. HumHub deletes it for good at its next daily run, with its comments,
-   likes and files.
+1. Every day the module looks, in each space that uses it, for content older
+   than the age set for the space. Content that passes the checks is
+   **listed as due for deletion**. Nothing changes for the users: the content
+   stays where it is, visible as before.
+2. The administrators of the space get a notification and find the list in
+   the space menu, under *Due for deletion*. They can **keep** any content:
+   it is never listed again.
+3. At the end of the **notice period** the content is checked again. Content
+   kept, edited, commented, liked, pinned or linked in the meantime stays; the
+   rest is **deleted the normal way of HumHub**, as when a user deletes it.
+4. HumHub purges deleted content at its next daily run, with its comments,
+   likes and files. A recycle bin module, where there is one, can keep it
+   longer.
 
 HumHub runs its daily jobs once a day, at the time of the parameter
-`dailyCronExecutionTime` (18:00 by default): first the purge of the HumHub
-trash, then the run of this module. The *Trash* tab and the preview show
-the date of the next one.
+`dailyCronExecutionTime` (18:00 by default). The page of the space and the
+preview show the date of the next run.
 
-Internally the trash of the module is a content state of its own (110),
-called *quarantine* in the code and in `DESIGN.md`; HumHub's own
-deleted state (100) has no trash page and is purged at every daily run.
+## Enabling it
 
-## Settings
+- **In one space:** a space administrator enables *Content Retention* in
+  *Space → Settings → Modules*.
+- **In every space:** a system administrator sets the module to *Always
+  activated* for spaces in *Administration → Modules*. The spaces cannot turn
+  it off, and the same limits apply to all of them.
+
+User profiles are left out.
+
+## Global settings
 
 *Administration → Modules → Content Retention → Configure* (system
 administrators only).
 
 | Setting | Default | Description |
 |---|---|---|
-| Mode | Simulation | *Simulation*: the daily run moves nothing (the trash still works). *Move to the trash only (never delete)*: old content is hidden, never deleted automatically. *Move to the trash and delete after the waiting period*: old content is deleted after its days in the trash. |
-| Move content to the trash after (days) | 365 | At least 30. |
-| Count the days from | The last activity | The most recent of creation, edit, stream position and comments; or the creation only. |
-| Content types | Post | Folders, galleries, custom pages and wiki pages can never be selected. |
-| Spaces | None | *None*, *Selected spaces* or *All spaces*. |
-| Spaces never touched | — | Excluded even with *All spaces*. |
-| Also content of user profiles | no | |
+| Mode | Simulation | *Simulation*: nothing is listed or deleted. *List only*: content is listed, never deleted. *List and delete after the notice period*. |
+| Age at which content is listed | 365 days | The default of the spaces. |
+| Notice period before the deletion | 30 days | The default of the spaces. |
+| Content types | Post | The types the spaces may choose. Folders, galleries, custom pages and wiki pages can never be chosen. |
+| Lowest age a space may choose | 90 days | At least 30. |
+| Highest age a space may choose | 0 | 0: no maximum. |
+| Shortest notice period a space may choose | 14 days | At least 7. |
+| Count the age from | The last activity | The most recent of creation, edit, comments and likes; or the creation only. |
 | Keep archived content | yes | |
 | Topics that protect content | — | Comma-separated topic names. |
-| Old content stays in the trash for (days) | 30 | At least 7. |
-| Content deleted by users stays in the trash for (days) | 0 | 0 keeps the HumHub behaviour (purged at the next daily run of HumHub). Applies to every content type and space. |
-| Most content handled per daily run | 200 | For the moves to the trash and for the hand-over to HumHub, separately. |
-| Keep log entries for (days) | 180 | |
+| Most content handled per space and daily run | 200 | Advanced. For the listing and for the deletion, separately. |
+| Keep log entries for | 180 days | Advanced. |
+
+When the mode changes to *List and delete*, the content listed until then
+gets a full notice period from that day, and the space administrators are
+notified again.
+
+## Settings of a space
+
+On the page *Due for deletion* of the space, tab *Settings*, the space
+administrators choose the age, the notice period and the content types,
+within the limits above. Until they change them, the space follows the
+global defaults, also when these change. *Use the values of the platform*
+goes back to the defaults.
+
+A change applies from the next daily run; content already listed keeps its
+date.
 
 ## Checks
 
-A content is never moved to the trash, and is put back instead of being
-deleted, when:
+A content is not listed, and is kept at the end of the notice period, when:
 
 - it is pinned, or archived (if *Keep archived content* is on);
 - it has a report of the Report Content module, open or not;
@@ -57,69 +77,66 @@ deleted, when:
   its comments) appears in the text of another post, comment, wiki page,
   message or custom page, or one of its files is the cover of a gallery;
 - its record cannot be loaded (for example because its module is disabled);
-- at deletion time: it got comments while in the trash.
+- at the end of the notice period: it was edited, commented or liked since
+  it was listed, or it no longer matches the rule of the space.
 
 The text search is deliberately broad: a false match keeps the content.
 
-## Trash
+**Activity.** With *Count the age from: The last activity*, a new comment, a
+like (also of a comment), an edit or a new version of a file makes the
+content new again: saving a content record, as a new file version does,
+refreshes its dates.
 
-Content in the trash is hidden from streams and search. Its author and the
-space administrators can still open it with its permalink, as with
-unpublished content. The *Trash* tab lists it with the reason (*Old content*
-or *Deleted by a user*), the date it leaves the trash and a *Restore* button.
-Restored content of the retention rule is never selected again. Moving content to
-the trash and back does not change its position in the stream and does not
-show it as edited.
+**Folders.** Folders, galleries, custom pages and wiki pages hold other
+content: they are never listed. A folder of the Files module whose files
+were deleted stays, empty, until someone deletes it.
 
-HumHub itself never deletes content in the trash of the module. When its
-days in the trash are over the daily run checks the content again and hands
-it to HumHub for deletion; HumHub deletes it at its next daily run, and
-the day after the log shows it as *Deleted by HumHub*. Once handed to HumHub it
-can no longer be restored from the module. In *Move to the trash only* mode
-old content stays in the trash until the mode changes.
+## The page of the space
 
-Content deleted by users is not checked again: when its days in the trash
-are over it is handed to HumHub in every mode, because the user asked for the
-deletion (a report, for example, does not save it: nobody can see it while it
-is in the trash). To keep it, restore it from the *Trash* tab before then. See
-`CASES.md` for every case.
+*Due for deletion* lists the content of the space with the date it will be
+deleted (in the mode that deletes) and a *Keep* button. *Kept* lists the
+content kept by the administrators, who kept it and when, with an *Allow
+again* button: the content may then be listed again, with a new notice
+period.
 
-## Log
+The text and the link of a content are shown only to administrators who may
+see it in HumHub.
 
-The *Log* tab lists the content that left the trash, with its outcome
-(restored, kept by a check, handed to HumHub, deleted by HumHub…), and can
-be filtered by status and by reason (*Old content* or *Deleted by a user*).
-It keeps the entries for the days set in *Keep log entries for*.
+## Administration tabs
 
-## What is deleted
+- **Spaces:** the spaces that use the module, with their age, notice period,
+  number of content listed, failed and kept, and the next deletion. No text of
+  content is shown here.
+- **Log:** what happened to the listed content (kept by the space, kept by a
+  check, deleted, purged by HumHub, restored after the deletion…), filtered
+  by status. Finished entries are deleted after *Keep log entries for*; the
+  decisions of the spaces (kept, restored) stay.
+- **Statistics:** totals per month, the reasons content was kept in the last
+  30 runs, and every run with its counters. The history of the runs is kept
+  two years (`Module::$runHistoryDays`).
 
-The deletion is done by HumHub itself, by the daily purge of its trash
-(`hardDelete()`): the
-content, its comments and replies, likes, the files of the content and of its
-comments (database and storage, with their variants and versions),
-activities, notifications, mentions, follows, topic relations, reports and
-the search index entry. Details and limits in
-`CASES.md`.
-
-## Statistics and warnings
-
-The *Statistics* tab shows the totals per month (content moved to the
-trash, handed to HumHub, deleted by HumHub, restored, files
-and space freed), the reasons content was kept in the last 30 runs and every
-run with its counters. The history of the runs is kept two years
-(`Module::$runHistoryDays`), longer than the log.
+The **preview** shows what the rule would do now in every space that uses
+the module. It changes nothing.
 
 Above the tabs a warning appears when:
 
 - the last run is more than two days old, or the module was installed more
   than two days ago and never ran: the cron jobs or the queue worker of
   HumHub do not run;
-- the last run took longer than 30 minutes (`Module::$slowRunMinutes`):
-  lower *Most content handled per daily run*;
+- the last run took longer than 30 minutes (`Module::$slowRunMinutes`);
 - the last run failed;
-- content handed to HumHub for deletion was not deleted by HumHub after two
-  days;
-- content could not be handed to HumHub for three runs or more.
+- content could not be deleted for three runs or more.
+
+## What is deleted
+
+The module deletes content the normal way (`softDelete()`), as when a user
+deletes it: notifications about it are removed and it disappears from
+streams and search. HumHub purges it at its next daily run (`hardDelete()`),
+with its comments and replies, likes, the files of the content and of its
+comments (database and storage, with their variants and versions),
+activities, mentions, follows, topic relations, reports and the search
+index entry. Content taken back after the deletion (from a recycle bin, by
+an administrator) is left alone from then on.
 
 ## Advanced options
 
@@ -129,41 +146,31 @@ Set in the configuration of the module (`common.php`):
 |---|---|---|
 | `recheckDays` | 30 | Content kept by a check is checked again after this many days. Saving the settings checks again the content kept for a reason that depends on a changed setting (content types, archived content, protected topics). A check that failed with an error is tried again after 1, 2, 4… days, at most this many. |
 | `runHistoryDays` | 730 | Days the history of the runs is kept. |
-| `slowRunMinutes` | 30 | A run longer than this is shown as a warning. The duration of every run is in the Statistics tab. |
-| `maxRetryDays` | 30 | Content that could not be handed to HumHub is tried again after 1, 2, 4… days, at most this many days apart. |
+| `slowRunMinutes` | 30 | A run longer than this is shown as a warning. |
+| `maxRetryDays` | 30 | Content that could not be deleted is tried again after 1, 2, 4… days, at most this many days apart. |
 | `referenceColumns` | see `Module.php` | Text columns searched for references. |
-| `structuralContentTypes` | see `Module.php` | Types that can never be selected. |
+| `structuralContentTypes` | see `Module.php` | Types that can never be chosen. |
 
 ## Console
 
 ```
 php yii content-retention/status
-php yii content-retention/simulate [--limit=50]
+php yii content-retention/simulate [--limit=50] [--space=<guid>]
 php yii content-retention/run
-php yii content-retention/restore <id>
+php yii content-retention/keep <id>
 ```
 
-`run` does what the daily cron job does; in the "delete" mode it asks for
+`run` does what the daily cron job does; in the mode that deletes it asks for
 confirmation (use `--interactive=0` in scripts).
 
 ## Limits
 
-- Messenger conversations, old file versions, activities and accounts are not
-  handled.
+- User profiles, messenger conversations, old file versions, activities and
+  accounts are not handled.
 - References written in other modules' own text columns are only found in
   the columns listed in `Module::$referenceColumns` (configurable).
-- The database does not shrink by itself after deletions; see
-  `DESIGN.md`.
-- Content still waiting in the trash of the module stays hidden without being deleted
-  if the module folder is removed without disabling the module, or if the
-  cron jobs stop.
-- When the module is uninstalled, content that could not be put back through
-  HumHub is put back by the uninstall migration with a direct database
-  update, which skips the search index: if the HumHub log has a warning of
-  the module about it, rebuild the index with `php yii search/rebuild`.
-- Content whose record cannot be loaded is never handed to HumHub
-  (status *Not handed to HumHub*). See
-  `CASES.md`.
+- The database does not shrink by itself after deletions; see the section
+  *Space reclaimed* of `DEVELOPER.md`.
 
 Every situation the module handles, and how each is verified, is listed in
-`CASES.md`.
+the section *What happens when…* of `DEVELOPER.md`.

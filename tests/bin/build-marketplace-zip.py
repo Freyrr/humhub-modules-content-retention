@@ -32,8 +32,9 @@ EXCLUDED_DIRS = {
 EXCLUDED_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 EXCLUDED_PREFIXES = ("backup",)
 # Development tools: build, fixture, screenshot and demo-data scripts and the
-# Docker test stack. They are kept in the repository but not shipped.
-EXCLUDED_PATHS = ("tests/bin/", "tests/docker/", "tests/docker-compose.yml")
+# Docker test stack, and the Italian screenshots of the README. They are kept
+# in the repository but not shipped.
+EXCLUDED_PATHS = ("tests/bin/", "tests/docker/", "tests/docker-compose.yml", "resources/screenshots/it/")
 
 
 def excluded(rel: str) -> bool:

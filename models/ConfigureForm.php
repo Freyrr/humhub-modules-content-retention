@@ -8,28 +8,29 @@ namespace humhub\modules\contentRetention\models;
 
 use humhub\modules\content\models\ContentType;
 use humhub\modules\contentRetention\Module;
+use humhub\modules\contentRetention\services\ContentLabel;
+use humhub\modules\contentRetention\services\RetentionService;
 use humhub\modules\contentRetention\services\VetoChecker;
 use Throwable;
 use Yii;
 use yii\base\Model;
 
 /**
- * Settings form of the admin page.
+ * Global settings of the system administrators: the mode, the defaults of
+ * the spaces and the limits they cannot go beyond, and the checks.
  */
 class ConfigureForm extends Model
 {
     public $mode;
     public $retentionDays;
+    public $minRetentionDays;
+    public $maxRetentionDays;
+    public $noticeDays;
+    public $minNoticeDays;
     public $ageBasis;
     public $contentTypes;
-    public $spaceScope;
-    public $spaceGuids;
-    public $excludedSpaceGuids;
-    public $includeProfiles;
     public $excludeArchived;
     public $protectedTopics;
-    public $quarantineDays;
-    public $trashDays;
     public $maxPerRun;
     public $logRetentionDays;
 
@@ -46,16 +47,14 @@ class ConfigureForm extends Model
         parent::init();
         $this->mode = $this->module->getMode();
         $this->retentionDays = $this->module->getRetentionDays();
+        $this->minRetentionDays = $this->module->getMinRetentionDays();
+        $this->maxRetentionDays = $this->module->getMaxRetentionDays();
+        $this->noticeDays = $this->module->getNoticeDays();
+        $this->minNoticeDays = $this->module->getMinNoticeDays();
         $this->ageBasis = $this->module->getAgeBasis();
         $this->contentTypes = $this->module->getContentTypes();
-        $this->spaceScope = $this->module->getSpaceScope();
-        $this->spaceGuids = $this->module->getSpaceGuids();
-        $this->excludedSpaceGuids = $this->module->getExcludedSpaceGuids();
-        $this->includeProfiles = $this->module->getIncludeProfiles();
         $this->excludeArchived = $this->module->getExcludeArchived();
         $this->protectedTopics = implode(', ', $this->module->getProtectedTopics());
-        $this->quarantineDays = $this->module->getQuarantineDays();
-        $this->trashDays = $this->module->getTrashDays();
         $this->maxPerRun = $this->module->getMaxPerRun();
         $this->logRetentionDays = $this->module->getLogRetentionDays();
     }
@@ -65,21 +64,30 @@ class ConfigureForm extends Model
         $listFilter = static fn($value) => is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
 
         return [
-            [['mode', 'retentionDays', 'ageBasis', 'spaceScope', 'quarantineDays', 'trashDays', 'maxPerRun', 'logRetentionDays'], 'required'],
+            [['mode', 'retentionDays', 'minRetentionDays', 'maxRetentionDays', 'noticeDays', 'minNoticeDays', 'ageBasis', 'maxPerRun', 'logRetentionDays'], 'required'],
             ['mode', 'in', 'range' => array_keys(self::modeOptions())],
             ['ageBasis', 'in', 'range' => array_keys(self::ageBasisOptions())],
-            ['spaceScope', 'in', 'range' => array_keys(self::spaceScopeOptions())],
-            ['retentionDays', 'integer', 'min' => Module::MIN_RETENTION_DAYS, 'max' => 36500],
-            ['quarantineDays', 'integer', 'min' => Module::MIN_QUARANTINE_DAYS, 'max' => 3650],
-            ['trashDays', 'integer', 'min' => 0, 'max' => 3650],
+            ['minRetentionDays', 'integer', 'min' => Module::MIN_RETENTION_DAYS, 'max' => Module::MAX_DAYS],
+            ['maxRetentionDays', 'integer', 'min' => 0, 'max' => Module::MAX_DAYS],
+            ['maxRetentionDays', 'compare', 'compareAttribute' => 'minRetentionDays', 'operator' => '>=', 'type' => 'number',
+                'when' => fn() => (int)$this->maxRetentionDays !== 0,
+                'message' => Yii::t('ContentRetentionModule.base', 'Must be 0 or at least the minimum age.')],
+            ['retentionDays', 'integer', 'min' => Module::MIN_RETENTION_DAYS, 'max' => Module::MAX_DAYS],
+            ['retentionDays', 'compare', 'compareAttribute' => 'minRetentionDays', 'operator' => '>=', 'type' => 'number',
+                'message' => Yii::t('ContentRetentionModule.base', 'Must be at least the minimum age.')],
+            ['retentionDays', 'compare', 'compareAttribute' => 'maxRetentionDays', 'operator' => '<=', 'type' => 'number',
+                'when' => fn() => (int)$this->maxRetentionDays !== 0,
+                'message' => Yii::t('ContentRetentionModule.base', 'Must be at most the maximum age.')],
+            ['minNoticeDays', 'integer', 'min' => Module::MIN_NOTICE_DAYS, 'max' => 3650],
+            ['noticeDays', 'integer', 'min' => Module::MIN_NOTICE_DAYS, 'max' => 3650],
+            ['noticeDays', 'compare', 'compareAttribute' => 'minNoticeDays', 'operator' => '>=', 'type' => 'number',
+                'message' => Yii::t('ContentRetentionModule.base', 'Must be at least the minimum notice period.')],
             ['maxPerRun', 'integer', 'min' => 1, 'max' => 10000],
             ['logRetentionDays', 'integer', 'min' => 1, 'max' => 3650],
-            [['includeProfiles', 'excludeArchived'], 'boolean'],
-            [['contentTypes', 'spaceGuids', 'excludedSpaceGuids'], 'filter', 'filter' => $listFilter],
+            ['excludeArchived', 'boolean'],
+            ['contentTypes', 'filter', 'filter' => $listFilter],
             ['contentTypes', 'each', 'rule' => ['in', 'range' => array_keys($this->contentTypeOptions())]],
             ['protectedTopics', 'string', 'max' => 1000],
-            ['spaceGuids', 'required', 'when' => fn() => $this->spaceScope === Module::SCOPE_SELECTED,
-                'message' => Yii::t('ContentRetentionModule.base', 'Select at least one space.')],
         ];
     }
 
@@ -87,18 +95,16 @@ class ConfigureForm extends Model
     {
         return [
             'mode' => Yii::t('ContentRetentionModule.base', 'Mode'),
-            'retentionDays' => Yii::t('ContentRetentionModule.base', 'Move content to the trash after'),
-            'ageBasis' => Yii::t('ContentRetentionModule.base', 'Count the days from'),
+            'retentionDays' => Yii::t('ContentRetentionModule.base', 'Age at which content is listed'),
+            'minRetentionDays' => Yii::t('ContentRetentionModule.base', 'Lowest age a space may choose'),
+            'maxRetentionDays' => Yii::t('ContentRetentionModule.base', 'Highest age a space may choose'),
+            'noticeDays' => Yii::t('ContentRetentionModule.base', 'Notice period before the deletion'),
+            'minNoticeDays' => Yii::t('ContentRetentionModule.base', 'Shortest notice period a space may choose'),
+            'ageBasis' => Yii::t('ContentRetentionModule.base', 'Count the age from'),
             'contentTypes' => Yii::t('ContentRetentionModule.base', 'Content types'),
-            'spaceScope' => Yii::t('ContentRetentionModule.base', 'Spaces'),
-            'spaceGuids' => Yii::t('ContentRetentionModule.base', 'Selected spaces'),
-            'excludedSpaceGuids' => Yii::t('ContentRetentionModule.base', 'Spaces never touched'),
-            'includeProfiles' => Yii::t('ContentRetentionModule.base', 'Also content of user profiles'),
             'excludeArchived' => Yii::t('ContentRetentionModule.base', 'Keep archived content'),
             'protectedTopics' => Yii::t('ContentRetentionModule.base', 'Topics that protect content'),
-            'quarantineDays' => Yii::t('ContentRetentionModule.base', 'Old content stays in the trash for'),
-            'trashDays' => Yii::t('ContentRetentionModule.base', 'Content deleted by users stays in the trash for'),
-            'maxPerRun' => Yii::t('ContentRetentionModule.base', 'Most content handled per daily run'),
+            'maxPerRun' => Yii::t('ContentRetentionModule.base', 'Most content handled per space and daily run'),
             'logRetentionDays' => Yii::t('ContentRetentionModule.base', 'Keep log entries for'),
         ];
     }
@@ -106,15 +112,12 @@ class ConfigureForm extends Model
     public function attributeHints()
     {
         return [
-            'mode' => Yii::t('ContentRetentionModule.base', 'Start with the simulation and check the preview. With "Move to the trash only" content is hidden but never deleted automatically.'),
-            'retentionDays' => Yii::t('ContentRetentionModule.base', 'At least {days} days.', ['days' => Module::MIN_RETENTION_DAYS]),
-            'ageBasis' => Yii::t('ContentRetentionModule.base', 'The last activity is the most recent of creation, edit and comments.'),
-            'contentTypes' => Yii::t('ContentRetentionModule.base', 'Folders, galleries, pages and wiki pages hold other content and can never be selected.'),
-            'excludedSpaceGuids' => Yii::t('ContentRetentionModule.base', 'Applies also when all spaces are selected.'),
-            'protectedTopics' => Yii::t('ContentRetentionModule.base', 'Comma-separated topic names. Content with one of these topics is never moved to the trash.'),
-            'quarantineDays' => Yii::t('ContentRetentionModule.base', 'At least {days} days. Content in the trash is hidden and can be restored from the Trash tab.', ['days' => Module::MIN_QUARANTINE_DAYS]),
-            'trashDays' => Yii::t('ContentRetentionModule.base', '0 keeps the behaviour of HumHub: content deleted by users is deleted for good at the next daily run of HumHub. With more days, it can be restored from the Trash tab until then. Applies to every content type and space.'),
-            'logRetentionDays' => Yii::t('ContentRetentionModule.base', 'Entries of restored, kept and deleted content older than this are deleted automatically every day.'),
+            'mode' => Yii::t('ContentRetentionModule.base', 'Start with the simulation and check the preview.'),
+            'maxRetentionDays' => Yii::t('ContentRetentionModule.base', '0: no maximum, a space may keep its content as long as it wants.'),
+            'ageBasis' => Yii::t('ContentRetentionModule.base', 'The last activity is the most recent of creation, edit, comments and likes.'),
+            'contentTypes' => Yii::t('ContentRetentionModule.base', 'The types the spaces may choose; all of them are chosen unless a space changes it. Folders, galleries, pages and wiki pages hold other content and can never be chosen.'),
+            'protectedTopics' => Yii::t('ContentRetentionModule.base', 'Comma-separated topic names. Content with one of these topics is never listed.'),
+            'logRetentionDays' => Yii::t('ContentRetentionModule.base', 'Finished entries older than this are deleted automatically.'),
         ];
     }
 
@@ -129,16 +132,14 @@ class ConfigureForm extends Model
         return [
             'mode' => Module::MODE_SIMULATE,
             'retentionDays' => Module::DEFAULT_RETENTION_DAYS,
+            'minRetentionDays' => Module::DEFAULT_MIN_RETENTION_DAYS,
+            'maxRetentionDays' => 0,
+            'noticeDays' => Module::DEFAULT_NOTICE_DAYS,
+            'minNoticeDays' => Module::DEFAULT_MIN_NOTICE_DAYS,
             'ageBasis' => Module::AGE_ACTIVITY,
             'contentTypes' => Module::DEFAULT_CONTENT_TYPES,
-            'spaceScope' => Module::SCOPE_NONE,
-            'spaceGuids' => [],
-            'excludedSpaceGuids' => [],
-            'includeProfiles' => false,
             'excludeArchived' => true,
             'protectedTopics' => '',
-            'quarantineDays' => Module::DEFAULT_QUARANTINE_DAYS,
-            'trashDays' => Module::DEFAULT_TRASH_DAYS,
             'maxPerRun' => Module::DEFAULT_MAX_PER_RUN,
             'logRetentionDays' => Module::DEFAULT_LOG_RETENTION_DAYS,
         ];
@@ -150,23 +151,24 @@ class ConfigureForm extends Model
     public function summary(): string
     {
         $templates = self::summaryTemplates();
-        $old = match ($this->mode) {
-            Module::MODE_MARK, Module::MODE_PURGE => $templates[$this->mode . '-' . ($this->ageBasis === Module::AGE_CREATED ? 'created' : 'activity')],
-            default => $templates[Module::MODE_SIMULATE],
-        };
-        $deleted = (int)$this->trashDays > 0 ? $templates['deleted-kept'] : $templates['deleted-purged'];
+        $rule = $this->mode === Module::MODE_SIMULATE
+            ? $templates[Module::MODE_SIMULATE]
+            : $templates[$this->mode . '-' . ($this->ageBasis === Module::AGE_CREATED ? 'created' : 'activity')];
+        $limits = (int)$this->maxRetentionDays > 0 ? $templates['limits'] : $templates['limits-open'];
 
-        return strtr($old . ' ' . $deleted, [
+        return strtr($rule . ' ' . $limits, [
             '{days}' => (string)(int)$this->retentionDays,
-            '{trashDays}' => (string)(int)$this->quarantineDays,
-            '{deletedDays}' => (string)(int)$this->trashDays,
+            '{noticeDays}' => (string)(int)$this->noticeDays,
+            '{min}' => (string)(int)$this->minRetentionDays,
+            '{max}' => (string)(int)$this->maxRetentionDays,
+            '{minNotice}' => (string)(int)$this->minNoticeDays,
         ]);
     }
 
     /**
      * The sentences of the summary, translated, with their placeholders
-     * ({days}, {trashDays}, {deletedDays}) still in them: the settings page
-     * fills them in again while the administrator changes the fields.
+     * still in them: the settings page fills them in again while the
+     * administrator changes the fields.
      *
      * @return array<string, string>
      */
@@ -174,13 +176,13 @@ class ConfigureForm extends Model
     {
         // No parameters: Yii returns the translation with the placeholders.
         return [
-            Module::MODE_SIMULATE => Yii::t('ContentRetentionModule.base', 'Simulation: old content is not touched. The preview shows what the rule would do.'),
-            Module::MODE_MARK . '-created' => Yii::t('ContentRetentionModule.base', 'Content created more than {days} days ago goes to the trash and stays there until it is restored: nothing is deleted.'),
-            Module::MODE_MARK . '-activity' => Yii::t('ContentRetentionModule.base', 'Content with no activity for {days} days goes to the trash and stays there until it is restored: nothing is deleted.'),
-            Module::MODE_PURGE . '-created' => Yii::t('ContentRetentionModule.base', 'Content created more than {days} days ago goes to the trash, stays there {trashDays} days and is then deleted by HumHub.'),
-            Module::MODE_PURGE . '-activity' => Yii::t('ContentRetentionModule.base', 'Content with no activity for {days} days goes to the trash, stays there {trashDays} days and is then deleted by HumHub.'),
-            'deleted-kept' => Yii::t('ContentRetentionModule.base', 'Content deleted by users stays in the trash {deletedDays} days before HumHub deletes it.'),
-            'deleted-purged' => Yii::t('ContentRetentionModule.base', 'Content deleted by users is deleted by HumHub at its next daily run, as usual.'),
+            Module::MODE_SIMULATE => Yii::t('ContentRetentionModule.base', 'Simulation: nothing is listed or deleted. The preview shows what the rule would do.'),
+            Module::MODE_LIST . '-created' => Yii::t('ContentRetentionModule.base', 'Content created more than {days} days ago is listed for the administrators of its space; nothing is deleted.'),
+            Module::MODE_LIST . '-activity' => Yii::t('ContentRetentionModule.base', 'Content with no activity for {days} days is listed for the administrators of its space; nothing is deleted.'),
+            Module::MODE_DELETE . '-created' => Yii::t('ContentRetentionModule.base', 'Content created more than {days} days ago is listed for the administrators of its space and deleted {noticeDays} days later, unless they keep it.'),
+            Module::MODE_DELETE . '-activity' => Yii::t('ContentRetentionModule.base', 'Content with no activity for {days} days is listed for the administrators of its space and deleted {noticeDays} days later, unless they keep it.'),
+            'limits' => Yii::t('ContentRetentionModule.base', 'Each space may choose an age from {min} to {max} days and a notice period of at least {minNotice} days.'),
+            'limits-open' => Yii::t('ContentRetentionModule.base', 'Each space may choose an age of at least {min} days and a notice period of at least {minNotice} days.'),
         ];
     }
 
@@ -188,8 +190,8 @@ class ConfigureForm extends Model
     {
         return [
             Module::MODE_SIMULATE => Yii::t('ContentRetentionModule.base', 'Simulation (change nothing)'),
-            Module::MODE_MARK => Yii::t('ContentRetentionModule.base', 'Move to the trash only (never delete)'),
-            Module::MODE_PURGE => Yii::t('ContentRetentionModule.base', 'Move to the trash and delete after the waiting period'),
+            Module::MODE_LIST => Yii::t('ContentRetentionModule.base', 'List only (never delete)'),
+            Module::MODE_DELETE => Yii::t('ContentRetentionModule.base', 'List and delete after the notice period'),
         ];
     }
 
@@ -201,17 +203,8 @@ class ConfigureForm extends Model
         ];
     }
 
-    public static function spaceScopeOptions(): array
-    {
-        return [
-            Module::SCOPE_NONE => Yii::t('ContentRetentionModule.base', 'None'),
-            Module::SCOPE_SELECTED => Yii::t('ContentRetentionModule.base', 'Selected spaces'),
-            Module::SCOPE_ALL => Yii::t('ContentRetentionModule.base', 'All spaces'),
-        ];
-    }
-
     /**
-     * Content types present in the database, structural types excluded.
+     * Content types the platform knows, structural types excluded.
      *
      * @return array<string, string> class => name
      */
@@ -225,19 +218,15 @@ class ConfigureForm extends Model
             $types = [];
         }
         foreach ($types as $type) {
-            if (in_array($type->typeClass, $this->module->structuralContentTypes, true)) {
-                continue;
-            }
-            try {
-                $options[$type->typeClass] = $type->getContentName();
-            } catch (Throwable) {
-                $options[$type->typeClass] = $type->typeClass;
+            if (!in_array($type->typeClass, $this->module->structuralContentTypes, true)) {
+                $options[$type->typeClass] = ContentLabel::typeName($type->typeClass);
             }
         }
-        // Keep the configured types selectable, even with no content yet.
-        foreach ($this->module->getContentTypes() as $class) {
-            $options[$class] ??= $class;
+        // The configured types stay selectable, also with no content yet.
+        foreach (array_merge(Module::DEFAULT_CONTENT_TYPES, $this->module->getContentTypes()) as $class) {
+            $options[$class] ??= ContentLabel::typeName($class);
         }
+        asort($options);
 
         return $options;
     }
@@ -247,26 +236,22 @@ class ConfigureForm extends Model
         if (!$this->validate()) {
             return false;
         }
+        $modeBefore = $this->module->getMode();
         $before = [
             'Content type not selected' => $this->module->getContentTypes(),
             'Archived' => $this->module->getExcludeArchived(),
             'Protected topic' => $this->module->getProtectedTopics(),
         ];
         $settings = $this->module->settings;
-        $settings->set('mode', $this->mode);
-        $settings->set('retentionDays', (int)$this->retentionDays);
-        $settings->set('ageBasis', $this->ageBasis);
+        foreach (['mode', 'ageBasis'] as $name) {
+            $settings->set($name, $this->$name);
+        }
+        foreach (['retentionDays', 'minRetentionDays', 'maxRetentionDays', 'noticeDays', 'minNoticeDays', 'maxPerRun', 'logRetentionDays'] as $name) {
+            $settings->set($name, (int)$this->$name);
+        }
         $settings->set('contentTypes', implode(',', (array)$this->contentTypes));
-        $settings->set('spaceScope', $this->spaceScope);
-        $settings->set('spaceGuids', implode(',', (array)$this->spaceGuids));
-        $settings->set('excludedSpaceGuids', implode(',', (array)$this->excludedSpaceGuids));
-        $settings->set('includeProfiles', (bool)$this->includeProfiles ? 1 : 0);
         $settings->set('excludeArchived', (bool)$this->excludeArchived ? 1 : 0);
         $settings->set('protectedTopics', implode(',', Module::splitList((string)$this->protectedTopics)));
-        $settings->set('quarantineDays', (int)$this->quarantineDays);
-        $settings->set('trashDays', (int)$this->trashDays);
-        $settings->set('maxPerRun', (int)$this->maxPerRun);
-        $settings->set('logRetentionDays', (int)$this->logRetentionDays);
 
         // Content kept for a reason that depends on a changed setting is
         // checked again, and so is content whose check failed (the error may
@@ -279,9 +264,13 @@ class ConfigureForm extends Model
         $reasons = array_keys(array_filter($before, static fn($value, $reason) => $value != $after[$reason], ARRAY_FILTER_USE_BOTH));
         ContentCheck::deleteAll(['OR', ['veto' => $reasons], ['like', 'veto', VetoChecker::CHECK_FAILED . '%', false]]);
 
-        // Warning level: HumHub keeps warnings and errors in its log, and a
-        // change of the retention rules must stay traceable.
-        Yii::warning(sprintf(
+        // Content listed while nothing was deleted gets a full notice period
+        // from now on, with a new notification.
+        if ($this->mode === Module::MODE_DELETE && $modeBefore !== Module::MODE_DELETE) {
+            (new RetentionService($this->module))->restartNotice();
+        }
+
+        Yii::info(sprintf(
             'Content retention settings changed by user %s: %s',
             Yii::$app->has('user') ? (string)Yii::$app->user->id : 'console',
             json_encode($this->getAttributes()),

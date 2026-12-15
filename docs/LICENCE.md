@@ -8,5 +8,4 @@ Foundation.
 The full licence text is in the `LICENSE` file of the module and at
 https://www.gnu.org/licenses/agpl-3.0.html.
 
-The module has no third-party runtime dependencies: all cleaners and readers are
-original code of this module.
+The module has no third-party runtime dependencies.

@@ -12,27 +12,32 @@ use humhub\modules\contentRetention\models\ContentCheck;
 use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\Module;
+use humhub\modules\contentRetention\notifications\ContentDue;
+use humhub\modules\space\models\Membership;
+use humhub\modules\space\models\Space;
 use Throwable;
 use Yii;
+use yii\db\ActiveQuery;
 use yii\db\Expression;
 use yii\db\Query;
 
 /**
- * Moves content to the quarantine, restores it and hands it to the HumHub
- * trash.
+ * Lists old content as due for deletion and deletes it after the notice
+ * period.
  *
- * The module never deletes content itself. When the waiting period of a
- * content is over, the module puts it in the HumHub trash (state 100), and
- * the daily "purge deleted contents" job of HumHub deletes it with
- * ContentActiveRecord::hardDelete(), exactly as a content deleted by a user:
- * HumHub and every module delete what belongs to it (comments, likes, files
- * on disk, activities, notifications, mentions, tags, search index,
- * reports). The next run of the module confirms that the content is gone.
+ * Listed content stays published and visible: only the space
+ * administrators see the list, and they can keep what should stay. At the
+ * end of the notice period the content is checked again, then deleted the
+ * normal way of HumHub (ContentActiveRecord::softDelete(), as when a user
+ * deletes it). HumHub, or a recycle bin module, purges it later with its
+ * comments, likes, files, activities and notifications; the module never
+ * deletes anything from the database itself. A later run records that the
+ * content is gone.
  */
 class RetentionService
 {
     private const MUTEX = 'content-retention-run';
-    /** Returned by handOver() when the content changed during the checks. */
+    /** Returned by deleteItem() when the item or the content changed during the checks. */
     public const CHANGED = 'changed';
 
     private Module $module;
@@ -50,10 +55,11 @@ class RetentionService
     }
 
     /**
-     * The daily run: confirms the content HumHub deleted, forgets content
-     * deleted elsewhere, hands what is due to the HumHub trash, moves new
-     * candidates to the quarantine (unless in simulation mode) and deletes
-     * old log entries. Every run is recorded in content_retention_run.
+     * The daily run. Records what HumHub purged since the last run, stops
+     * the notice of the spaces that left the module, then in each space
+     * deletes the content whose notice period is over (only in the mode that
+     * deletes), lists new content (not in simulation) and tells the space
+     * administrators about it. Every run is recorded in content_retention_run.
      *
      * @param string $trigger RetentionRun::TRIGGER_CRON or TRIGGER_CONSOLE
      * @return array<string, int|array> counters of the run
@@ -66,25 +72,42 @@ class RetentionService
 
             return [];
         }
+        $mode = $this->module->getMode();
         $run = new RetentionRun([
             'started_at' => date('Y-m-d H:i:s'),
             'trigger' => $trigger,
-            'mode' => $this->module->getMode(),
+            'mode' => $mode,
         ]);
         $counts = array_fill_keys(RetentionRun::COUNTERS, 0);
         $vetoes = [];
+        $add = static function (array $values) use (&$counts, &$vetoes): void {
+            foreach ($values as $name => $value) {
+                if ($name === 'vetoes') {
+                    foreach ($value as $veto => $count) {
+                        $vetoes[$veto] = ($vetoes[$veto] ?? 0) + $count;
+                    }
+                } else {
+                    $counts[$name] += $value;
+                }
+            }
+        };
         try {
             $run->save(false);
-            $counts = array_merge($counts, $this->confirmDeleted());
+            $add($this->confirmDeleted());
             $counts['gone'] += $this->forgetGone();
-            foreach ($this->handOverDue($this->module->getMaxPerRun()) as $name => $value) {
-                $counts[$name] += $value;
-            }
-            if ($this->module->getMode() !== Module::MODE_SIMULATE) {
-                $marked = $this->markCandidates($this->module->getMaxPerRun());
-                $vetoes = $marked['vetoes'];
-                unset($marked['vetoes']);
-                $counts = array_merge($counts, $marked);
+
+            $spaces = iterator_to_array($this->module->getEnabledSpaces(), false);
+            $counts['spaces'] = count($spaces);
+            $counts['released'] += $this->releaseOthers(array_map(static fn(Space $space) => (int)$space->contentcontainer_id, $spaces));
+            foreach ($spaces as $space) {
+                $rule = $this->module->getRule($space);
+                if ($mode === Module::MODE_DELETE) {
+                    $add($this->deleteDue($rule, $this->module->getMaxPerRun()));
+                }
+                if ($mode !== Module::MODE_SIMULATE) {
+                    $add($this->listCandidates($rule, $this->module->getMaxPerRun()));
+                    $counts['notified'] += $this->notify($space);
+                }
             }
             $counts['log_purged'] = $this->purgeLog();
             Yii::info('Content retention run: ' . json_encode($counts), 'content-retention');
@@ -109,26 +132,24 @@ class RetentionService
     }
 
     /**
-     * Moves up to $limit candidates of the age rule to the quarantine.
+     * Lists up to $limit candidates of a space as due for deletion.
      *
      * A content kept by a check is remembered (content_retention_check) and
      * skipped by the selection until it is due for a new check, so that
-     * every run reaches new content. A check that fails with an error is not
-     * remembered: the content is tried again the next run.
+     * every run reaches new content.
      *
-     * @return array{checked: int, marked: int, vetoed: int, check_errors: int, vetoes: array<string, int>}
+     * @return array{checked: int, listed: int, vetoed: int, check_errors: int, vetoes: array<string, int>}
      */
-    public function markCandidates(int $limit): array
+    public function listCandidates(Rule $rule, int $limit): array
     {
-        $finder = new CandidateFinder($this->module);
-        $counts = ['checked' => 0, 'marked' => 0, 'vetoed' => 0, 'check_errors' => 0, 'vetoes' => []];
+        $finder = new CandidateFinder($rule);
+        $counts = ['checked' => 0, 'listed' => 0, 'vetoed' => 0, 'check_errors' => 0, 'vetoes' => []];
         $afterId = 0;
-        // Content kept by a check, or whose check failed, leaves the
-        // selection for a while; content moved by someone else in the
-        // meantime does not: look further, but not forever.
+        // Content kept by a check leaves the selection for a while: look
+        // further, but not forever.
         $maxChecked = $limit * 10;
 
-        while ($counts['marked'] < $limit && $counts['checked'] < $maxChecked) {
+        while ($counts['listed'] < $limit && $counts['checked'] < $maxChecked) {
             $ids = $finder->findIds(min(50, $limit), $afterId);
             if ($ids === []) {
                 break;
@@ -154,10 +175,10 @@ class RetentionService
                     ContentCheck::remember($id, $veto, $this->module->recheckDays);
                     continue;
                 }
-                if ($this->quarantine($content, RetentionItem::REASON_AGE, $this->module->getQuarantineDays(), Content::STATE_PUBLISHED, Content::STATE_PUBLISHED)) {
-                    $counts['marked']++;
+                if ($this->listContent($content, $rule->noticeDays)) {
+                    $counts['listed']++;
                 }
-                if ($counts['marked'] >= $limit) {
+                if ($counts['listed'] >= $limit) {
                     break;
                 }
             }
@@ -166,248 +187,193 @@ class RetentionService
         return $counts;
     }
 
-    /**
-     * What the age rule would do now: the candidates, each with the reason
-     * it would be kept (null when it would be moved to the quarantine).
-     * Changes nothing. Content kept by an earlier check is checked again.
-     *
-     * Also returns the totals of the preview: the content the rule would
-     * move to the trash among the ones checked, with its files, and the
-     * content of the trash that the next daily run hands to HumHub.
-     *
-     * @return array{total: int, items: array<int, array{content: Content, veto: string|null}>, toTrash: array{count: int, files: int, size: int}, due: array{count: int, files: int, size: int}, handed: array{count: int, files: int, size: int}}
-     */
-    public function simulate(int $limit): array
+    private function listContent(Content $content, int $noticeDays): bool
     {
-        $finder = new CandidateFinder($this->module, false);
+        if (RetentionItem::find()->where(['content_id' => $content->id, 'status' => RetentionItem::BLOCKING_STATUSES])->exists()) {
+            return false;
+        }
+        $now = time();
+        $files = $this->files($content);
+        $item = new RetentionItem([
+            'content_id' => $content->id,
+            'object_model' => $content->object_model,
+            'object_id' => $content->object_id,
+            'contentcontainer_id' => $content->contentcontainer_id,
+            'status' => RetentionItem::STATUS_DUE,
+            'listed_at' => date('Y-m-d H:i:s', $now),
+            'delete_after' => date('Y-m-d H:i:s', $now + $noticeDays * 86400),
+            'files_count' => count($files),
+            'files_size' => array_sum(array_map('intval', array_column($files, 'size'))),
+        ]);
+
+        return $item->save(false);
+    }
+
+    /**
+     * Tells the administrators of a space about the content listed since the
+     * last notification. Returns 1 when a notification was sent.
+     */
+    public function notify(Space $space): int
+    {
+        $items = RetentionItem::find()
+            ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES, 'notified_at' => null]);
+        $count = (int)(clone $items)->count();
+        if ($count === 0) {
+            return 0;
+        }
+        $first = $this->module->getMode() === Module::MODE_DELETE ? (clone $items)->min('delete_after') : null;
+        try {
+            ContentDue::instance()
+                ->about($space)
+                ->payload(['count' => $count, 'date' => $first])
+                ->sendBulk(self::adminQuery($space));
+        } catch (Throwable $e) {
+            // The list is on the page of the space in any case.
+            Yii::error($e, 'content-retention');
+        }
+        RetentionItem::updateAll(['notified_at' => date('Y-m-d H:i:s')], [
+            'contentcontainer_id' => $space->contentcontainer_id,
+            'status' => RetentionItem::ACTIVE_STATUSES,
+            'notified_at' => null,
+        ]);
+
+        return 1;
+    }
+
+    /**
+     * The administrators of a space. Not MemberListService::getAdminQuery(),
+     * which returns every member in HumHub 1.19.
+     */
+    public static function adminQuery(Space $space): ActiveQuery
+    {
+        return Membership::getSpaceMembersQuery($space)
+            ->andWhere(['space_membership.group_id' => [Space::USERGROUP_OWNER, Space::USERGROUP_ADMIN]]);
+    }
+
+    /**
+     * What the rule would do now, in one space or in every space that takes
+     * part: the candidates, each with the reason it would be kept (null when
+     * it would be listed). Changes nothing; content kept by an earlier
+     * check is checked again.
+     *
+     * Also returns totals: the content and files that would be listed among
+     * the ones checked, the listed content the next daily run deletes, and
+     * the content deleted but not purged yet.
+     *
+     * @return array{total: int, items: array<int, array{content: Content, veto: string|null}>, toList: array{count: int, files: int, size: int}, due: array{count: int, files: int, size: int}, handed: array{count: int, files: int, size: int}}
+     */
+    public function simulate(int $limit, ?Space $space = null): array
+    {
+        $spaces = $space !== null ? [$space] : $this->module->getEnabledSpaces();
         $items = [];
-        $toTrash = ['count' => 0, 'files' => 0, 'size' => 0];
-        foreach ($finder->findIds($limit) as $id) {
-            $content = Content::findOne(['id' => $id]);
-            if ($content === null) {
+        $total = 0;
+        $toList = ['count' => 0, 'files' => 0, 'size' => 0];
+        $containers = [];
+        foreach ($spaces as $current) {
+            $containers[] = (int)$current->contentcontainer_id;
+            $finder = new CandidateFinder($this->module->getRule($current), false);
+            $total += $finder->count();
+            if (count($items) >= $limit) {
                 continue;
             }
-            $veto = $this->vetoes->check($content);
-            $items[] = ['content' => $content, 'veto' => $veto];
-            if ($veto === null) {
-                $toTrash['count']++;
-                try {
-                    $record = $content->getPolymorphicRelation();
-                    $files = $record instanceof ContentActiveRecord ? $this->vetoes->files($content, $record) : [];
-                } catch (Throwable $e) {
-                    $files = [];
+            foreach ($finder->findIds($limit - count($items)) as $id) {
+                $content = Content::findOne(['id' => $id]);
+                if ($content === null) {
+                    continue;
                 }
-                $toTrash['files'] += count($files);
-                $toTrash['size'] += array_sum(array_map('intval', array_column($files, 'size')));
+                $veto = $this->vetoes->check($content);
+                $items[] = ['content' => $content, 'veto' => $veto];
+                if ($veto === null) {
+                    $files = $this->files($content);
+                    $toList['count']++;
+                    $toList['files'] += count($files);
+                    $toList['size'] += array_sum(array_map('intval', array_column($files, 'size')));
+                }
             }
         }
 
-        return ['total' => $finder->count(), 'items' => $items, 'toTrash' => $toTrash] + $this->nextHandOver();
-    }
-
-    /**
-     * What the next daily run hands to HumHub, which deletes it at the daily
-     * run after: the content of the trash whose days end before the next
-     * daily run (at most the limit per run), and the content already handed
-     * to HumHub and not deleted yet, deleted at the next daily run. The files
-     * are the ones counted when the content entered the trash. Content of the age rule is checked again before, and may be
-     * kept.
-     *
-     * @return array{due: array{count: int, files: int, size: int}, handed: array{count: int, files: int, size: int}}
-     */
-    public function nextHandOver(): array
-    {
-        $reasons = [RetentionItem::REASON_TRASH];
-        if ($this->module->getMode() === Module::MODE_PURGE) {
-            $reasons[] = RetentionItem::REASON_AGE;
-        }
-        // Counted by the database: the trash can hold many items.
-        $sum = static function (Query $rows): array {
-            $row = (new Query())
-                ->select(['count' => 'COUNT(*)', 'files' => 'COALESCE(SUM([[files_count]]), 0)', 'size' => 'COALESCE(SUM([[files_size]]), 0)'])
-                ->from(['r' => $rows])
-                ->one();
-
-            return ['count' => (int)$row['count'], 'files' => (int)$row['files'], 'size' => (int)$row['size']];
-        };
         $due = RetentionItem::find()
             ->select(['files_count', 'files_size'])
-            ->where(['status' => [RetentionItem::STATUS_QUARANTINED, RetentionItem::STATUS_FAILED], 'reason' => $reasons])
-            ->andWhere(['<=', 'purge_after', date('Y-m-d H:i:s', DailyRun::next())])
-            ->orderBy(['purge_after' => SORT_ASC, 'id' => SORT_ASC])
-            ->limit($this->module->getMaxPerRun());
+            ->where(['status' => RetentionItem::ACTIVE_STATUSES, 'contentcontainer_id' => $containers ?: [0]])
+            ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s', DailyRun::next())]);
+        if ($this->module->getMode() !== Module::MODE_DELETE) {
+            $due->andWhere('0 = 1');
+        }
         $handed = RetentionItem::find()
             ->select(['files_count', 'files_size'])
-            ->where(['status' => RetentionItem::STATUS_TRASHED]);
+            ->where(['status' => RetentionItem::STATUS_HANDED]);
+        if ($space !== null) {
+            $handed->andWhere(['contentcontainer_id' => $space->contentcontainer_id]);
+        }
 
-        return ['due' => $sum($due), 'handed' => $sum($handed)];
+        return [
+            'total' => $total,
+            'items' => $items,
+            'toList' => $toList,
+            'due' => self::sum($due),
+            'handed' => self::sum($handed),
+        ];
     }
 
-    /**
-     * Called after a user deleted a content: keeps it in the quarantine for
-     * the trash period instead of leaving it to the daily purge of HumHub.
-     */
-    public function keepInTrash(ContentActiveRecord $record): bool
+    /** Counted by the database: the lists can be long. */
+    private static function sum(Query $rows): array
     {
-        $content = $record->content;
-        if ($content === null || !$content->getStateService()->isDeleted() || empty($content->contentcontainer_id)) {
-            return false;
-        }
+        $row = (new Query())
+            ->select(['count' => 'COUNT(*)', 'files' => 'COALESCE(SUM([[files_count]]), 0)', 'size' => 'COALESCE(SUM([[files_size]]), 0)'])
+            ->from(['r' => $rows])
+            ->one();
 
-        $item = RetentionItem::findActive((int)$content->id);
-        if ($item !== null) {
-            // Already in the quarantine (seen by an editor and deleted): it
-            // goes back there, unless someone put it back in the meantime.
-            // From now on it is content deleted by a user: it is not checked
-            // again (a check would make visible again what the user deleted)
-            // and it stays at least the trash period, to be restored if the
-            // deletion was a mistake.
-            $transaction = Yii::$app->db->beginTransaction();
-            try {
-                if ($this->lockState((int)$content->id) !== Content::STATE_DELETED) {
-                    $transaction->rollBack();
-
-                    return false;
-                }
-                $content->refresh();
-                if (!$this->setState($content, Module::STATE_QUARANTINE)) {
-                    $transaction->rollBack();
-
-                    return false;
-                }
-                $item->reason = RetentionItem::REASON_TRASH;
-                $item->purge_after = max((string)$item->purge_after, date('Y-m-d H:i:s', time() + $this->module->getTrashDays() * 86400));
-                $item->created_by = self::currentUserId() ?? $item->created_by;
-                $item->save(false);
-                $transaction->commit();
-
-                return true;
-            } catch (Throwable $e) {
-                $transaction->rollBack();
-                Yii::error($e, 'content-retention');
-
-                return false;
-            }
-        }
-
-        $previous = $content->getStateService()->wasPublished() ? Content::STATE_PUBLISHED : Content::STATE_DRAFT;
-
-        return $this->quarantine($content, RetentionItem::REASON_TRASH, $this->module->getTrashDays(), $previous, Content::STATE_DELETED, self::currentUserId());
+        return ['count' => (int)$row['count'], 'files' => (int)$row['files'], 'size' => (int)$row['size']];
     }
 
     /**
-     * Moves a content to the quarantine and writes its item, in one
-     * transaction. The content row is read again and locked first: if its
-     * state is no longer $expectedState (someone deleted or restored it in
-     * the meantime) or it already has an item in the quarantine, nothing is
-     * done.
-     */
-    private function quarantine(Content $content, string $reason, int $days, int $previousState, int $expectedState, ?int $userId = null): bool
-    {
-        $now = time();
-
-        $transaction = Yii::$app->db->beginTransaction();
-        try {
-            $state = $this->lockState((int)$content->id);
-            $busy = RetentionItem::find()
-                ->where(['content_id' => $content->id, 'status' => [RetentionItem::STATUS_QUARANTINED, RetentionItem::STATUS_FAILED]])
-                ->exists();
-            if ($state !== $expectedState || $busy) {
-                $transaction->rollBack();
-                Yii::info('Content retention: content ' . $content->id . ' changed before the quarantine; left alone.', 'content-retention');
-
-                return false;
-            }
-            $content->refresh();
-            $record = $content->getPolymorphicRelation();
-            $files = $record instanceof ContentActiveRecord ? $this->vetoes->files($content, $record) : [];
-
-            $item = new RetentionItem([
-                'content_id' => $content->id,
-                'object_model' => $content->object_model,
-                'object_id' => $content->object_id,
-                'contentcontainer_id' => $content->contentcontainer_id,
-                'reason' => $reason,
-                'status' => RetentionItem::STATUS_QUARANTINED,
-                'previous_state' => $previousState,
-                'marked_at' => date('Y-m-d H:i:s', $now),
-                'purge_after' => date('Y-m-d H:i:s', $now + $days * 86400),
-                'files_count' => count($files),
-                'files_size' => array_sum(array_map('intval', array_column($files, 'size'))),
-                'created_by' => $userId,
-            ]);
-            if (!$item->save(false) || !$this->setState($content, Module::STATE_QUARANTINE)) {
-                $transaction->rollBack();
-                Yii::warning('Content retention: could not move content ' . $content->id . ' to the quarantine.', 'content-retention');
-
-                return false;
-            }
-            ContentCheck::forget((int)$content->id);
-            $transaction->commit();
-
-            return true;
-        } catch (Throwable $e) {
-            $transaction->rollBack();
-            Yii::error($e, 'content-retention');
-
-            return false;
-        }
-    }
-
-    /**
-     * Hands the content whose waiting period is over to the HumHub trash:
-     * trash content always, age-rule content only in MODE_PURGE.
+     * Deletes the listed content of a space whose notice period is over.
      *
-     * @return array{trashed: int, kept: int, failed: int, released: int, restored: int, gone: int}
+     * @return array{handed: int, kept: int, failed: int, released: int, gone: int, vetoes: array<string, int>}
      */
-    public function handOverDue(int $limit): array
+    public function deleteDue(Rule $rule, int $limit): array
     {
-        $reasons = [RetentionItem::REASON_TRASH];
-        if ($this->module->getMode() === Module::MODE_PURGE) {
-            $reasons[] = RetentionItem::REASON_AGE;
-        }
         $items = RetentionItem::find()
-            ->where(['status' => [RetentionItem::STATUS_QUARANTINED, RetentionItem::STATUS_FAILED], 'reason' => $reasons])
-            ->andWhere(['<=', 'purge_after', date('Y-m-d H:i:s')])
-            ->orderBy(['purge_after' => SORT_ASC, 'id' => SORT_ASC])
+            ->where(['contentcontainer_id' => $rule->space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
+            ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s')])
+            ->orderBy(['delete_after' => SORT_ASC, 'id' => SORT_ASC])
             ->limit(max(1, $limit))
             ->all();
 
-        $counts = ['trashed' => 0, 'kept' => 0, 'failed' => 0, 'released' => 0, 'restored' => 0, 'gone' => 0];
+        $counts = ['handed' => 0, 'kept' => 0, 'failed' => 0, 'released' => 0, 'gone' => 0, 'vetoes' => []];
         foreach ($items as $item) {
-            $status = $this->handOver($item);
+            $status = $this->deleteItem($item, $rule);
             if ($status === self::CHANGED) {
-                // Restored or deleted meanwhile: handled by whoever did it.
                 continue;
             }
             $key = match ($status) {
-                RetentionItem::STATUS_TRASHED => 'trashed',
+                RetentionItem::STATUS_HANDED => 'handed',
                 RetentionItem::STATUS_KEPT => 'kept',
                 RetentionItem::STATUS_FAILED => 'failed',
-                RetentionItem::STATUS_RESTORED => 'restored',
                 RetentionItem::STATUS_GONE => 'gone',
                 default => 'released',
             };
             $counts[$key]++;
+            if ($status === RetentionItem::STATUS_KEPT && $item->note !== null) {
+                $counts['vetoes'][$item->note] = ($counts['vetoes'][$item->note] ?? 0) + 1;
+            }
         }
 
         return $counts;
     }
 
     /**
-     * Hands one content of the quarantine to the HumHub trash, after
-     * checking again that it may be deleted. HumHub deletes it at its next
-     * daily run; confirmDeleted() records it once it is gone.
+     * Deletes one listed content, after checking again that it may be
+     * deleted: it must still match the rule of its space and pass every
+     * check, and it must have had no activity since it was listed.
      *
-     * Only a real reason (new comment, report, reference, pinned...) puts
-     * the content back to its previous state. When the checks cannot be done
-     * (an error, the record cannot be loaded) the content stays hidden in the
-     * quarantine and is tried again the next run.
+     * When the checks cannot be done (an error, the record cannot be loaded)
+     * the content is not deleted and is tried again later.
      *
      * @return string the new status of the item, or self::CHANGED when the
-     *                content was restored, deleted or put back during the checks
+     *                item or the content changed during the checks
      */
-    public function handOver(RetentionItem $item): string
+    public function deleteItem(RetentionItem $item, Rule $rule): string
     {
         $content = $item->content_id ? Content::findOne(['id' => $item->content_id]) : null;
         if ($content === null) {
@@ -415,18 +381,22 @@ class RetentionService
         }
         $state = (int)$content->state;
         if ($state === Content::STATE_DELETED) {
-            // Deleted by an editor while in the quarantine: HumHub handles it.
             return $this->finish($item, RetentionItem::STATUS_RELEASED, 'Deleted in the meantime');
         }
-        if ($state !== Module::STATE_QUARANTINE) {
-            // Put back by someone outside the module: a wanted restore.
-            return $this->finish($item, RetentionItem::STATUS_RESTORED, 'Put back outside the module (state ' . $state . ')');
+        if ($state !== Content::STATE_PUBLISHED) {
+            return $this->finish($item, RetentionItem::STATUS_RELEASED, 'Not published any more');
+        }
+        if ((int)$content->contentcontainer_id !== (int)$rule->space->contentcontainer_id) {
+            return $this->finish($item, RetentionItem::STATUS_RELEASED, 'Moved to another space');
+        }
+        if (!(new CandidateFinder($rule))->stillMatches((int)$content->id)) {
+            // A newer activity, a changed rule, pinned meanwhile...
+            return $this->finish($item, RetentionItem::STATUS_KEPT, 'No longer matches the rule');
         }
 
-        // When the record of the content cannot be loaded (its module is
-        // disabled, damaged data), the purge job of HumHub would delete only
-        // the content row with its comments and likes, and leave the record
-        // and its files orphaned: the content stays in the quarantine.
+        // When the record cannot be loaded (its module is disabled, damaged
+        // data), the purge of HumHub would delete only the content row and
+        // leave the record and its files orphaned: the content is kept.
         try {
             $record = $content->getPolymorphicRelation();
         } catch (Throwable $e) {
@@ -434,69 +404,46 @@ class RetentionService
             $record = null;
         }
         if (!$record instanceof ContentActiveRecord) {
-            return $this->fail($item, 'Content record not found; kept in the quarantine');
+            return $this->fail($item, 'Content record not found');
         }
 
-        // Content of the age rule is checked again; content without a
-        // container (deleted space) goes to the trash in any case, as HumHub
-        // would do.
-        $veto = null;
-        if ($item->reason === RetentionItem::REASON_AGE && !empty($content->contentcontainer_id)) {
-            try {
-                $veto = $this->vetoes->veto($content, $item->marked_at);
-            } catch (Throwable $e) {
-                Yii::error($e, 'content-retention');
-
-                return $this->fail($item, 'Check failed, kept in the quarantine: ' . $e->getMessage());
-            }
-        }
         try {
+            $veto = $this->vetoes->veto($content, $item->listed_at);
             $files = $veto === null ? $this->vetoes->files($content, $record) : [];
         } catch (Throwable $e) {
-            // The files are only counted for the statistics, but an error
-            // here must not stop the run: tried again later.
             Yii::error($e, 'content-retention');
 
-            return $this->fail($item, 'Could not hand over to the HumHub trash');
+            return $this->fail($item, 'Check failed: ' . $e->getMessage());
+        }
+        if ($veto !== null) {
+            ContentCheck::remember((int)$content->id, $veto, $this->module->recheckDays);
+
+            return $this->finish($item, RetentionItem::STATUS_KEPT, $veto);
         }
 
-        // The checks take time: the state changes only if nobody restored,
-        // deleted or put back the content meanwhile. The row of the content
-        // is locked, as restore() does, so that the two never overlap.
+        // The checks take time: the content is deleted only if nobody kept,
+        // deleted or changed it meanwhile. The row of the content is locked,
+        // as keep() does, so that the two never overlap.
         $transaction = Yii::$app->db->beginTransaction();
         try {
             $state = $this->lockState((int)$content->id);
             $current = RetentionItem::findOne(['id' => $item->id]);
-            if ($state !== Module::STATE_QUARANTINE || $current === null || !$current->isQuarantined()) {
+            if ($state !== Content::STATE_PUBLISHED || $current === null || !$current->isActive()) {
                 $transaction->rollBack();
                 Yii::info('Content retention: content ' . $content->id . ' changed during the checks; left alone.', 'content-retention');
 
                 return self::CHANGED;
             }
-            $content->refresh();
-
-            if ($veto !== null) {
-                if (!$this->setState($content, (int)$item->previous_state)) {
-                    $transaction->rollBack();
-
-                    return $this->fail($item, 'Kept (' . $veto . ') but the state could not be restored');
-                }
-                ContentCheck::remember((int)$content->id, $veto, $this->module->recheckDays);
-                $status = $this->finish($item, RetentionItem::STATUS_KEPT, $veto);
-                $transaction->commit();
-
-                return $status;
-            }
-
-            $item->files_count = count($files);
-            $item->files_size = array_sum(array_map('intval', array_column($files, 'size')));
-            if (!$this->setState($content, Content::STATE_DELETED)) {
+            $record->refresh();
+            if (!$record->softDelete()) {
                 $transaction->rollBack();
 
-                return $this->fail($item, 'Could not hand over to the HumHub trash');
+                return $this->fail($item, 'Could not be deleted');
             }
+            $item->files_count = count($files);
+            $item->files_size = array_sum(array_map('intval', array_column($files, 'size')));
             $item->handed_at = date('Y-m-d H:i:s');
-            $status = $this->finish($item, RetentionItem::STATUS_TRASHED);
+            $status = $this->finish($item, RetentionItem::STATUS_HANDED);
             $transaction->commit();
 
             return $status;
@@ -506,16 +453,90 @@ class RetentionService
             }
             Yii::error($e, 'content-retention');
 
-            return $this->fail($item, 'Could not hand over to the HumHub trash');
+            return $this->fail($item, 'Could not be deleted');
         }
     }
 
     /**
-     * Records the content handed to the HumHub trash that HumHub has deleted
-     * since: its row is gone (normally the foreign key also set content_id
-     * to NULL, but the check does not depend on it). Content that someone
-     * took out of the trash in the meantime is recorded as restored, so that
-     * the age rule leaves it alone.
+     * A space administrator keeps a listed content: it is never listed
+     * again, unless the decision is withdrawn with allowAgain().
+     */
+    public function keep(RetentionItem $item, ?int $userId): bool
+    {
+        $transaction = Yii::$app->db->beginTransaction();
+        try {
+            if ($item->content_id !== null) {
+                // Waits for a deletion that is running on the same content.
+                $this->lockState((int)$item->content_id);
+            }
+            $current = RetentionItem::findOne(['id' => $item->id]);
+            if ($current === null || !$current->isActive()) {
+                $transaction->rollBack();
+
+                return false;
+            }
+            $current->updated_by = $userId;
+            $this->finish($current, RetentionItem::STATUS_SAVED);
+            $transaction->commit();
+            $item->refresh();
+
+            return true;
+        } catch (Throwable $e) {
+            if ($transaction->isActive) {
+                $transaction->rollBack();
+            }
+            Yii::error($e, 'content-retention');
+
+            return false;
+        }
+    }
+
+    /**
+     * Withdraws the decision of a space administrator to keep a content: the
+     * rule may list it again at a next run, with a new notice period.
+     */
+    public function allowAgain(RetentionItem $item, ?int $userId): bool
+    {
+        if ($item->status !== RetentionItem::STATUS_SAVED) {
+            return false;
+        }
+        $item->updated_by = $userId;
+        $this->finish($item, RetentionItem::STATUS_RELEASED, 'Keeping withdrawn');
+
+        return true;
+    }
+
+    /**
+     * After the switch to the mode that deletes: the content listed before
+     * gets a full notice period from now, and the space administrators are
+     * told again, with the date.
+     */
+    public function restartNotice(): int
+    {
+        $count = 0;
+        $containers = RetentionItem::find()
+            ->select('contentcontainer_id')
+            ->distinct()
+            ->where(['status' => RetentionItem::ACTIVE_STATUSES])
+            ->column();
+        foreach ($containers as $containerId) {
+            $space = Space::findOne(['contentcontainer_id' => $containerId]);
+            $days = $space !== null ? $this->module->getRule($space)->noticeDays : $this->module->getNoticeDays();
+            $date = date('Y-m-d H:i:s', time() + $days * 86400);
+            $count += RetentionItem::updateAll(
+                ['delete_after' => $date, 'notified_at' => null],
+                ['AND', ['contentcontainer_id' => $containerId, 'status' => RetentionItem::ACTIVE_STATUSES], ['<', 'delete_after', $date]],
+            );
+            RetentionItem::updateAll(['notified_at' => null], ['contentcontainer_id' => $containerId, 'status' => RetentionItem::ACTIVE_STATUSES]);
+        }
+
+        return $count;
+    }
+
+    /**
+     * Records the deleted content that is gone since (purged by HumHub), and
+     * the deleted content that was taken back (recycle bin, administrator):
+     * the rule leaves that alone from then on.
      *
      * @return array{deleted: int, restored: int, files_count: int, files_size: int}
      */
@@ -523,13 +544,12 @@ class RetentionService
     {
         $result = ['deleted' => 0, 'restored' => 0, 'files_count' => 0, 'files_size' => 0];
 
-        $deleted = RetentionItem::find()
+        $purged = RetentionItem::find()
             ->alias('ri')
             ->leftJoin(Content::tableName() . ' c', 'c.id = ri.content_id')
-            ->where(['ri.status' => RetentionItem::STATUS_TRASHED, 'c.id' => null])
+            ->where(['ri.status' => RetentionItem::STATUS_HANDED, 'c.id' => null])
             ->all();
-        foreach ($deleted as $item) {
-            $item->content_id = null;
+        foreach ($purged as $item) {
             $this->finish($item, RetentionItem::STATUS_PURGED);
             $result['deleted']++;
             $result['files_count'] += (int)$item->files_count;
@@ -539,11 +559,11 @@ class RetentionService
         $restored = RetentionItem::find()
             ->alias('ri')
             ->innerJoin(Content::tableName() . ' c', 'c.id = ri.content_id')
-            ->where(['ri.status' => RetentionItem::STATUS_TRASHED])
+            ->where(['ri.status' => RetentionItem::STATUS_HANDED])
             ->andWhere(['<>', 'c.state', Content::STATE_DELETED])
             ->all();
         foreach ($restored as $item) {
-            $this->finish($item, RetentionItem::STATUS_RESTORED, 'Taken out of the HumHub trash');
+            $this->finish($item, RetentionItem::STATUS_RESTORED);
             $result['restored']++;
         }
 
@@ -551,58 +571,78 @@ class RetentionService
     }
 
     /**
-     * Puts a content of the quarantine back, on request of an administrator.
-     * The age rule leaves it alone from now on.
+     * Listed content whose content row is gone (deleted for good outside
+     * the module; the foreign key set content_id to NULL).
      */
-    public function restore(RetentionItem $item, ?int $userId = null): bool
+    public function forgetGone(): int
     {
-        if (!$item->isQuarantined()) {
-            return false;
-        }
-        $content = $item->content_id ? Content::findOne(['id' => $item->content_id]) : null;
-        if ($content === null) {
-            $this->finish($item, RetentionItem::STATUS_GONE);
+        $missing = (new Query())
+            ->from(Content::tableName() . ' c')
+            ->where(new Expression('c.id = ' . RetentionItem::tableName() . '.content_id'));
 
-            return false;
-        }
-        if (empty($content->contentcontainer_id)) {
-            // Without its space the content would be visible to every user.
-            return false;
+        return RetentionItem::updateAll(
+            ['status' => RetentionItem::STATUS_GONE, 'content_id' => null, 'finished_at' => date('Y-m-d H:i:s')],
+            [
+                'AND',
+                ['status' => RetentionItem::ACTIVE_STATUSES],
+                ['OR', ['content_id' => null], ['NOT EXISTS', $missing]],
+            ],
+        );
+    }
+
+    /**
+     * Listed content of the spaces that no longer take part (module
+     * disabled, space archived or deleted) is no longer due.
+     *
+     * @param int[] $enabled contentcontainer ids of the spaces that take part
+     */
+    public function releaseOthers(array $enabled): int
+    {
+        $condition = ['AND', ['status' => RetentionItem::ACTIVE_STATUSES]];
+        if ($enabled !== []) {
+            $condition[] = ['OR', ['contentcontainer_id' => null], ['NOT IN', 'contentcontainer_id', $enabled]];
         }
 
-        $transaction = Yii::$app->db->beginTransaction();
+        return RetentionItem::updateAll(
+            ['status' => RetentionItem::STATUS_RELEASED, 'note' => 'Module disabled in the space', 'finished_at' => date('Y-m-d H:i:s')],
+            $condition,
+        );
+    }
+
+    /**
+     * Deletes finished entries older than the log retention, and runs older
+     * than Module::$runHistoryDays. Entries that keep content out of the rule
+     * are never deleted.
+     */
+    public function purgeLog(): int
+    {
+        $limit = date('Y-m-d H:i:s', time() - $this->module->getLogRetentionDays() * 86400);
+        $runLimit = date('Y-m-d H:i:s', time() - max($this->module->getLogRetentionDays(), $this->module->runHistoryDays) * 86400);
+        RetentionRun::deleteAll(['<', 'started_at', $runLimit]);
+
+        // The decisions that keep content out of the rule stay: content kept
+        // by a space administrator, or taken back after its deletion.
+        $statuses = array_values(array_diff(RetentionItem::FINAL_STATUSES, [RetentionItem::STATUS_SAVED, RetentionItem::STATUS_RESTORED]));
+
+        return RetentionItem::deleteAll(['AND', ['status' => $statuses], ['<', 'finished_at', $limit]]);
+    }
+
+    /**
+     * Files of a content and of its comments; none when they cannot be read
+     * (they are only counted for the statistics).
+     *
+     * @return array<int, array{id: int, guid: string, size: int}>
+     */
+    private function files(Content $content): array
+    {
         try {
-            $state = $this->lockState((int)$content->id);
-            if ($state === Content::STATE_DELETED) {
-                // Deleted by an editor while in the trash of the module (with
-                // no trash period for deleted content): a restore would bring
-                // back content somebody deleted on purpose. HumHub handles it.
-                $this->finish($item, RetentionItem::STATUS_RELEASED, 'Deleted in the meantime');
-                $transaction->commit();
+            $record = $content->getPolymorphicRelation();
 
-                return false;
-            }
-            if ($state !== Module::STATE_QUARANTINE) {
-                $transaction->rollBack();
-
-                return false;
-            }
-            $content->refresh();
-            if (!$this->setState($content, (int)$item->previous_state)) {
-                $transaction->rollBack();
-
-                return false;
-            }
-            $item->updated_by = $userId ?? self::currentUserId();
-            $this->finish($item, RetentionItem::STATUS_RESTORED);
-            $transaction->commit();
-
-            return true;
+            return $record instanceof ContentActiveRecord ? $this->vetoes->files($content, $record) : [];
         } catch (Throwable $e) {
-            $transaction->rollBack();
             Yii::error($e, 'content-retention');
 
-            return false;
+            return [];
         }
     }
 
@@ -619,144 +659,12 @@ class RetentionService
         return $state === false ? null : (int)$state;
     }
 
-    /**
-     * Hands the quarantined content of a deleted space or user back to the
-     * HumHub trash.
-     */
-    public function releaseContainer(int $contentContainerId): int
-    {
-        $count = 0;
-        $items = RetentionItem::find()
-            ->where(['contentcontainer_id' => $contentContainerId, 'status' => [RetentionItem::STATUS_QUARANTINED, RetentionItem::STATUS_FAILED]])
-            ->all();
-        foreach ($items as $item) {
-            $this->release($item, 'Space or profile deleted');
-            $count++;
-        }
-
-        return $count;
-    }
-
-    /**
-     * Before the module is disabled: content of the age rule goes back to
-     * its previous state, content of the trash to the HumHub trash.
-     *
-     * @throws \RuntimeException when some content could not be put back
-     */
-    public function releaseAll(): void
-    {
-        $failed = 0;
-        $items = RetentionItem::find()
-            ->where(['status' => [RetentionItem::STATUS_QUARANTINED, RetentionItem::STATUS_FAILED]])
-            ->all();
-        foreach ($items as $item) {
-            $content = $item->content_id ? Content::findOne(['id' => $item->content_id]) : null;
-            if ($content === null) {
-                $this->finish($item, RetentionItem::STATUS_GONE);
-                continue;
-            }
-            if ($item->reason === RetentionItem::REASON_AGE && !empty($content->contentcontainer_id)) {
-                if ($this->setState($content, (int)$item->previous_state)) {
-                    $this->finish($item, RetentionItem::STATUS_RESTORED, 'Module disabled');
-                    continue;
-                }
-                $failed++;
-                continue;
-            }
-            if (!$this->release($item, 'Module disabled')) {
-                $failed++;
-            }
-        }
-        if ($failed > 0) {
-            throw new \RuntimeException($failed . ' content in the quarantine could not be put back; the module stays enabled. See the log.');
-        }
-    }
-
-    private function release(RetentionItem $item, string $note): bool
-    {
-        $content = $item->content_id ? Content::findOne(['id' => $item->content_id]) : null;
-        if ($content === null) {
-            $this->finish($item, RetentionItem::STATUS_GONE);
-
-            return true;
-        }
-        if ((int)$content->state === Module::STATE_QUARANTINE && !$this->setState($content, Content::STATE_DELETED)) {
-            return false;
-        }
-        $this->finish($item, RetentionItem::STATUS_RELEASED, $note);
-
-        return true;
-    }
-
-    /**
-     * Items whose content was deleted without the module: the foreign key
-     * set content_id to NULL, or the content row is missing.
-     */
-    public function forgetGone(): int
-    {
-        $missing = (new Query())
-            ->from(Content::tableName() . ' c')
-            ->where(new Expression('c.id = ' . RetentionItem::tableName() . '.content_id'));
-
-        return RetentionItem::updateAll(
-            ['status' => RetentionItem::STATUS_GONE, 'content_id' => null, 'finished_at' => date('Y-m-d H:i:s')],
-            [
-                'AND',
-                ['status' => [RetentionItem::STATUS_QUARANTINED, RetentionItem::STATUS_FAILED]],
-                ['OR', ['content_id' => null], ['NOT EXISTS', $missing]],
-            ],
-        );
-    }
-
-    /**
-     * Deletes finished entries older than the log retention, and runs older
-     * than Module::$runHistoryDays.
-     */
-    public function purgeLog(): int
-    {
-        $limit = date('Y-m-d H:i:s', time() - $this->module->getLogRetentionDays() * 86400);
-        $runLimit = date('Y-m-d H:i:s', time() - max($this->module->getLogRetentionDays(), $this->module->runHistoryDays) * 86400);
-        RetentionRun::deleteAll(['<', 'started_at', $runLimit]);
-
-        return RetentionItem::deleteAll(['AND', ['status' => RetentionItem::FINAL_STATUSES], ['<', 'finished_at', $limit]]);
-    }
-
-    /**
-     * Attributes that Content::save() refreshes on every save, and that a
-     * change of state made by the module must not touch: otherwise a
-     * restored post would jump to the top of the stream ("updated" order)
-     * and be shown as edited by the administrator or the cron job.
-     */
-    private const KEPT_ATTRIBUTES = ['stream_sort_date', 'updated_at', 'updated_by'];
-
-    /**
-     * Changes the state through HumHub, so that the search index, the
-     * stream and the modules are told about it, then puts back the dates
-     * and the editor that the save refreshed.
-     */
-    private function setState(Content $content, int $state): bool
-    {
-        try {
-            $kept = $content->getAttributes(self::KEPT_ATTRIBUTES);
-            if (!$content->getStateService()->update($state)) {
-                return false;
-            }
-            $content->updateAttributes($kept);
-
-            return true;
-        } catch (Throwable $e) {
-            Yii::error($e, 'content-retention');
-
-            return false;
-        }
-    }
-
     private function finish(RetentionItem $item, string $status, ?string $note = null): string
     {
         $item->status = $status;
         $item->note = $note !== null ? mb_substr($note, 0, 255) : $item->note;
-        if ($status === RetentionItem::STATUS_GONE) {
-            // As forgetGone() does: the row of the content no longer exists.
+        if ($status === RetentionItem::STATUS_GONE || $status === RetentionItem::STATUS_PURGED) {
+            // The row of the content no longer exists.
             $item->content_id = null;
         }
         if (in_array($status, RetentionItem::FINAL_STATUSES, true)) {
@@ -768,32 +676,18 @@ class RetentionService
     }
 
     /**
-     * The content stays hidden in the quarantine and is tried again the next
-     * run.
+     * The content stays listed and is tried again at a later run.
      */
     private function fail(RetentionItem $item, string $note): string
     {
         $item->attempts = (int)$item->attempts + 1;
         // The next attempt waits 1, 2, 4, 8... days, up to
-        // Module::$maxRetryDays: content that keeps failing is retried less
-        // and less often and does not take, run after run, the places of the
-        // content that is due (the oldest due items are handled first).
+        // Module::$maxRetryDays: content that keeps failing does not take,
+        // run after run, the places of the content that is due.
         $days = min($this->module->maxRetryDays, 2 ** min($item->attempts - 1, 10));
-        $item->purge_after = date('Y-m-d H:i:s', strtotime('today') + $days * 86400);
-        Yii::warning('Content retention: content ' . $item->content_id . ' not handed over (attempt ' . $item->attempts . '): ' . $note, 'content-retention');
+        $item->delete_after = date('Y-m-d H:i:s', strtotime('today') + $days * 86400);
+        Yii::warning('Content retention: content ' . $item->content_id . ' not deleted (attempt ' . $item->attempts . '): ' . $note, 'content-retention');
 
         return $this->finish($item, RetentionItem::STATUS_FAILED, $note);
-    }
-
-    private static function currentUserId(): ?int
-    {
-        try {
-            if (Yii::$app->has('user') && !Yii::$app->user->isGuest) {
-                return (int)Yii::$app->user->id;
-            }
-        } catch (Throwable) {
-        }
-
-        return null;
     }
 }

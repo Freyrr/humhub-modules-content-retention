@@ -1,5 +1,5 @@
 # Content Retention for HumHub
 
-Moves old content to a trash and has HumHub delete it after a waiting period; keeps content deleted by users in the same trash for a configurable number of days.
+Lists old content of a space as due for deletion: the space administrators keep what should stay, and the rest is deleted the normal way of HumHub after a notice period.
 
 See [docs/README.md](docs/README.md).

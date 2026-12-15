@@ -45,7 +45,7 @@ class VetoCheckerTest extends RetentionTestCase
         $content = $this->oldPost()->content;
         $content->contentcontainer_id = null;
 
-        $this->assertSame('No space or profile', $this->checker()->veto($content));
+        $this->assertSame('No space', $this->checker()->veto($content));
     }
 
     public function testPinned(): void
@@ -76,13 +76,14 @@ class VetoCheckerTest extends RetentionTestCase
         $this->assertSame('Content record not found', $this->checker()->veto($content));
     }
 
-    public function testNewCommentsSinceTheQuarantine(): void
+    public function testNewActivitySinceTheContentWasListed(): void
     {
         $post = $this->oldPost();
         $this->comment($post, 'Written now');
+        $this->makeOld($post->content);
         $content = Content::findOne(['id' => $post->content->id]);
 
-        $this->assertSame('New comments', $this->checker()->veto($content, date('Y-m-d H:i:s', time() - 3600)));
+        $this->assertSame('New activity', $this->checker()->veto($content, date('Y-m-d H:i:s', time() - 3600)));
         $this->assertNull($this->checker()->veto($content, date('Y-m-d H:i:s', time() + 3600)));
     }
 
@@ -139,6 +140,39 @@ class VetoCheckerTest extends RetentionTestCase
         $this->comment($other, 'As said in ' . $post->content->getUrl());
 
         $this->assertSame('Referenced in comment', $this->checker()->veto($post->content));
+    }
+
+    public function testReferencedInAPrivateMessage(): void
+    {
+        $this->requireTable('message_entry');
+        $linked = $this->oldPost('Linked');
+        $withFile = $this->oldPost('With a file');
+        $file = $this->attachFile($withFile, 'sent.txt');
+        $free = $this->oldPost('Free');
+        foreach (['See ' . $linked->content->getUrl(), 'See [the file](file-guid:' . $file->guid . ')'] as $text) {
+            Yii::$app->db->createCommand()->insert('message_entry', ['content' => $text])->execute();
+        }
+
+        $this->assertSame('Referenced in message_entry', $this->checker()->veto($linked->content));
+        $this->assertSame('Referenced in message_entry', $this->checker()->veto($withFile->content));
+        $this->assertNull($this->checker()->veto($free->content));
+    }
+
+    public function testReferencedInACustomPageMadeFromATemplate(): void
+    {
+        $this->requireTable('custom_pages_template_element_content');
+        $linked = $this->oldPost('Linked');
+        $withFile = $this->oldPost('With a file');
+        $file = $this->attachFile($withFile, 'shown.txt');
+        foreach (['<a href="' . $linked->content->getUrl() . '">', 'file-guid:' . $file->guid] as $text) {
+            // Stored by the module as JSON, with escaped slashes.
+            Yii::$app->db->createCommand()
+                ->insert('custom_pages_template_element_content', ['dyn_attributes' => new \yii\db\Expression(':json', [':json' => json_encode(['content' => $text])])])
+                ->execute();
+        }
+
+        $this->assertSame('Referenced in custom_pages_template_element_content', $this->checker()->veto($linked->content));
+        $this->assertSame('Referenced in custom_pages_template_element_content', $this->checker()->veto($withFile->content));
     }
 
     public function testUsedAsGalleryCover(): void
@@ -211,10 +245,10 @@ class VetoCheckerTest extends RetentionTestCase
         try {
             $this->assertSame('Argomento protetto', VetoChecker::label('Protected topic'));
             $this->assertSame('Citato in un commento', VetoChecker::label('Referenced in comment'));
+            $this->assertSame('Citato in un messaggio', VetoChecker::label('Referenced in message_entry'));
             $this->assertSame('Copertina di una galleria', VetoChecker::label('Referenced in gallery_gallery'));
             $this->assertSame('Citato in other_table', VetoChecker::label('Referenced in other_table'));
             $this->assertSame('Controllo fallito: timeout', VetoChecker::label(VetoChecker::CHECK_FAILED . 'timeout'));
-            $this->assertSame('Rimesso a posto fuori dal modulo (stato 1)', VetoChecker::label('Put back outside the module (state 1)'));
             $this->assertSame('Something else', VetoChecker::label('Something else'));
             $this->assertSame('', VetoChecker::label(null));
         } finally {
@@ -232,9 +266,9 @@ class VetoCheckerTest extends RetentionTestCase
         preg_match_all("/(?:finish|fail|release)\\(\\\$item,\\s*(?:RetentionItem::\\w+,\\s*)?'([^']+)'\\)/", file_get_contents($dir . 'RetentionService.php'), $notes);
         // Reasons are sentences: "Pinned", not table names such as gallery_gallery.
         preg_match_all("/^\\s+return '([A-Z][^']*)';$/m", file_get_contents($dir . 'VetoChecker.php'), $reasons);
-        $texts = array_unique(array_merge($notes[1], $reasons[1]));
-        $this->assertContains('Space or profile deleted', $texts);
-        $this->assertContains('Module disabled', $texts);
+        $texts = array_unique(array_merge($notes[1], $reasons[1], ['Module disabled in the space']));
+        $this->assertContains('Deleted in the meantime', $texts);
+        $this->assertContains('Keeping withdrawn', $texts);
         $this->assertContains('Pinned', $texts);
 
         $language = Yii::$app->language;
@@ -277,8 +311,32 @@ class VetoCheckerTest extends RetentionTestCase
     }
 
     /**
-     * The label of a content in the Trash tab and the preview: an error in
-     * its record gives "Class #id" instead of breaking the page.
+     * Pages made from a template store their text as JSON, with "\/" for "/".
+     */
+    public function testPageUrlIsFoundInJson(): void
+    {
+        $this->requireTable('custom_pages_template_element_content');
+        $post = $this->oldPost();
+        $record = new class (['id' => $post->id]) extends \humhub\modules\post\models\Post {
+            public function getUrl($scheme = false)
+            {
+                return 'https://example.com/s/team/post/post/view?id=' . $this->id;
+            }
+        };
+        $this->assertNull($this->checker()->findReference($post->content, $record));
+
+        $json = json_encode(['content' => '<a href="' . $record->getUrl() . '">']);
+        $this->assertStringContainsString('\/post\/view', $json);
+        Yii::$app->db->createCommand()
+            ->insert('custom_pages_template_element_content', ['dyn_attributes' => new \yii\db\Expression(':json', [':json' => $json])])
+            ->execute();
+
+        $this->assertSame('custom_pages_template_element_content', $this->checker()->findReference($post->content, $record));
+    }
+
+    /**
+     * The label of a content in the lists and the preview: an error in its
+     * record gives "Type #id" instead of breaking the page.
      */
     public function testContentLabelSurvivesABrokenRecord(): void
     {
@@ -289,8 +347,8 @@ class VetoCheckerTest extends RetentionTestCase
         // A content of a module that is gone.
         $content = Content::findOne(['id' => $content->id]);
         $content->object_model = 'humhub\\modules\\missing\\models\\Gone';
-        $this->assertSame('humhub\\modules\\missing\\models\\Gone #' . $content->object_id, \humhub\modules\contentRetention\services\ContentLabel::text($content));
+        $this->assertSame('Gone #' . $content->object_id, \humhub\modules\contentRetention\services\ContentLabel::text($content));
 
-        $this->assertSame('x\\Y #5', \humhub\modules\contentRetention\services\ContentLabel::text(null, 'x\\Y', 5));
+        $this->assertSame('Y #5', \humhub\modules\contentRetention\services\ContentLabel::text(null, 'x\\Y', 5));
     }
 }

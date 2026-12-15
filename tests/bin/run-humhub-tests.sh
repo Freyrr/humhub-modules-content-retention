@@ -39,11 +39,14 @@ if ! docker inspect "$DB" > /dev/null 2>&1; then
         php protected/humhub/tests/codeception/bin/yii module/enable content-retention > /dev/null
         cd protected/humhub/tests && php ../../vendor/bin/codecept build > /dev/null'
     # Minimal tables of modules that are not part of the core (Report
-    # Content, Gallery), with only the columns the checks read, so that the
-    # checks on reports and gallery covers are tested too.
+    # Content, Gallery, Mail, Custom Pages), with only the columns the checks read, so that the
+    # checks that read them are tested too. Table and column names are those
+    # of the migrations of the modules.
     docker exec "$DB" mariadb -uroot -proot humhub_test -e '
         CREATE TABLE IF NOT EXISTS report_content (id INT AUTO_INCREMENT PRIMARY KEY, content_id INT NOT NULL);
-        CREATE TABLE IF NOT EXISTS gallery_gallery (id INT AUTO_INCREMENT PRIMARY KEY, thumb_file_id INT NULL);'
+        CREATE TABLE IF NOT EXISTS gallery_gallery (id INT AUTO_INCREMENT PRIMARY KEY, thumb_file_id INT NULL);
+        CREATE TABLE IF NOT EXISTS message_entry (id INT AUTO_INCREMENT PRIMARY KEY, content TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS custom_pages_template_element_content (id INT AUTO_INCREMENT PRIMARY KEY, dyn_attributes TEXT NULL);'
 fi
 
 docker exec "$APP" sh -c "cd /opt/humhub/protected/modules/content-retention/tests \
