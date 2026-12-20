@@ -139,7 +139,9 @@ for the HumHub Marketplace, without the development tools.
 5. **Notification.** After each run the administrators of each space with
    newly listed content get one `ContentDue` notification (web and e-mail,
    category *Content due for deletion*), with the number of content and, in
-   the mode that deletes, the first date. Items are marked `notified_at`
+   the mode that deletes, the first date, read from the list when it is
+   shown. It replaces the earlier notification of the space, which would
+   only repeat the same list. Items are marked `notified_at`
    only when the notification was sent: if it fails, the next run tries
    again, and the notification that comes late gives the whole notice
    period from then. Content the administrators were not told about is
@@ -280,7 +282,7 @@ elements) and in the cover of galleries.
 
 | Case | What happens | Verified by |
 |---|---|---|
-| Content listed | The space administrators get one notification per run with new content (web and e-mail by default); the authors are not notified. | `testSpaceAdministratorsAreNotifiedOnce`, `testNotificationTextAndLink` |
+| Content listed | The space administrators get a notification after each run with new content (web and e-mail by default); it replaces the earlier one of the space. The authors are not notified. | `testSpaceAdministratorsAreNotifiedOnce`, `testOneNotificationPerSpace`, `testNotificationTextAndLink` |
 | The page *Due for deletion* | In the space menu, for its administrators only (system administrators included). Members get 403. | `AdminAccessCest::testSpaceAdministratorSeesTheListAndKeepsContent`, `testSpaceMembersAndOtherUsersCannotOpenThePage`, `testThePageNeedsTheModuleInTheSpace` |
 | A space administrator keeps content | Status *kept by the space*, with their id; never listed again, never deleted. | `testKeptContentIsNeverListedAgain`, `AdminAccessCest::testSpaceAdministratorSeesTheListAndKeepsContent` |
 | The administrator changes their mind | *Allow again*: the rule may list it again, with a new notice period. | `testKeepingCanBeWithdrawn` |

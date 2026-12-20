@@ -1,6 +1,14 @@
 Changelog
 =========
 
+1.1.2 (December 21, 2026)
+--------------------------
+Suggestions of the review of 1.1.1 by the HumHub Marketplace.
+
+- Fix: when the page of the module was opened from Space > Settings > Modules > Configure, the links to the next pages and the sorting of the lists opened the *Settings* tab.
+- Chg: one notification per space: a new one replaces the earlier ones, which only repeated the current list.
+- Chg: code that was not used removed.
+
 1.1.1 (December 20, 2026)
 --------------------------
 - Fix: the notification to the space administrators always said "0 content" and never gave the deletion date: HumHub sends bulk notifications through the queue without their payload. The number of content and the first deletion date are now read from the list of the space when the notification is shown or mailed.

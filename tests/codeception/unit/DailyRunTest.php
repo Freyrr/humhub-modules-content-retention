@@ -41,18 +41,15 @@ class DailyRunTest extends RetentionTestCase
         // Not run yet today: today at 18:00, then tomorrow.
         Yii::$app->settings->set('cronLastDailyRun', mktime(18, 1, 0, 6, 9, 2026));
         $this->assertSame($today, DailyRun::next($morning));
-        $this->assertSame($tomorrow, DailyRun::afterNext($morning));
 
         // Already run today: tomorrow.
         Yii::$app->settings->set('cronLastDailyRun', mktime(18, 1, 0, 6, 10, 2026));
         $this->assertSame($tomorrow, DailyRun::next(mktime(20, 0, 0, 6, 10, 2026)));
-        $this->assertSame(mktime(18, 0, 0, 6, 12, 2026), DailyRun::afterNext(mktime(20, 0, 0, 6, 10, 2026)));
 
         // Due and not run yet (the cron is late): at the next cron tick.
         Yii::$app->settings->set('cronLastDailyRun', mktime(18, 1, 0, 6, 9, 2026));
         $late = mktime(19, 30, 0, 6, 10, 2026);
         $this->assertSame($late, DailyRun::next($late));
-        $this->assertSame($tomorrow, DailyRun::afterNext($late));
 
         // Never run: at the next cron tick.
         Yii::$app->settings->delete('cronLastDailyRun');

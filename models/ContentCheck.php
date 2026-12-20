@@ -76,9 +76,4 @@ class ContentCheck extends ActiveRecord
             'next_check_at' => date('Y-m-d H:i:s', $now + $days * 86400),
         ])->execute();
     }
-
-    public static function forget(int $contentId): void
-    {
-        static::deleteAll(['content_id' => $contentId]);
-    }
 }

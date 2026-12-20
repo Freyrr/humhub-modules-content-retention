@@ -36,16 +36,6 @@ class DailyRun
         return $lastRun >= $today ? strtotime('+1 day', $today) : max($today, $now);
     }
 
-    /**
-     * The daily run after the next one.
-     */
-    public static function afterNext(?int $now = null): int
-    {
-        $next = self::next($now);
-
-        return strtotime('+1 day', self::todayAt($next));
-    }
-
     private static function todayAt(int $time): int
     {
         $at = (string)(Yii::$app->params['dailyCronExecutionTime'] ?? '18:00');

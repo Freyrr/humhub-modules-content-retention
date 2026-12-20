@@ -222,6 +222,20 @@ class AdminAccessCest
         $I->seeInCurrentUrl('dsort=-delete_after');
         $I->see($lastText);
 
+        // Opened from Space > Settings > Modules > Configure: the links stay
+        // on their tab.
+        // (The tabs are on the same page: the list is there, hidden.)
+        $I->amOnRoute('/content-retention/space/settings', ['cguid' => $space->guid]);
+        $I->click('2', '.pagination');
+        $I->seeResponseCodeIs(200);
+        // The test application has no pretty URLs: r=content-retention%2Fspace%2Findex.
+        $I->seeInCurrentUrl('space%2Findex');
+        $I->see($lastText);
+        $I->amOnRoute('/content-retention/space/settings', ['cguid' => $space->guid]);
+        $I->seeElement('a[href*="space%2Findex"][href*="dsort="]');
+        $I->dontSeeElement('a[href*="space%2Fsettings"][href*="dsort="]');
+        $I->dontSeeElement('a[href*="space%2Fsettings"][href*="dpage="]');
+
         // The list of the kept content too.
         RetentionItem::updateAll(['status' => RetentionItem::STATUS_SAVED, 'finished_at' => date('Y-m-d H:i:s'), 'updated_by' => 2]);
         $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid, 'tab' => 'kept']);

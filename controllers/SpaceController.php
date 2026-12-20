@@ -30,6 +30,12 @@ class SpaceController extends ContentContainerController
     public const TABS = ['due', 'kept', 'settings'];
 
     /**
+     * The route of the links of paging and sorting: the page may have been
+     * opened from another action (the settings of the module in the space).
+     */
+    private const ROUTE = '/content-retention/space/index';
+
+    /**
      * @inheritdoc
      */
     protected function getAccessRules()
@@ -134,15 +140,15 @@ class SpaceController extends ContentContainerController
                 'query' => RetentionItem::find()
                     ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
                     ->with(['content.contentContainer']),
-                'sort' => ['defaultOrder' => ['delete_after' => SORT_ASC], 'attributes' => ['delete_after', 'listed_at'], 'sortParam' => 'dsort', 'params' => $on('due')],
-                'pagination' => ['pageSize' => 25, 'pageParam' => 'dpage', 'params' => $on('due')],
+                'sort' => ['defaultOrder' => ['delete_after' => SORT_ASC], 'attributes' => ['delete_after', 'listed_at'], 'sortParam' => 'dsort', 'route' => self::ROUTE, 'params' => $on('due')],
+                'pagination' => ['pageSize' => 25, 'pageParam' => 'dpage', 'route' => self::ROUTE, 'params' => $on('due')],
             ]),
             'kept' => new ActiveDataProvider([
                 'query' => RetentionItem::find()
                     ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::STATUS_SAVED])
                     ->with(['content.contentContainer', 'updatedBy']),
-                'sort' => ['defaultOrder' => ['finished_at' => SORT_DESC], 'attributes' => ['finished_at'], 'sortParam' => 'ksort', 'params' => $on('kept')],
-                'pagination' => ['pageSize' => 25, 'pageParam' => 'kpage', 'params' => $on('kept')],
+                'sort' => ['defaultOrder' => ['finished_at' => SORT_DESC], 'attributes' => ['finished_at'], 'sortParam' => 'ksort', 'route' => self::ROUTE, 'params' => $on('kept')],
+                'pagination' => ['pageSize' => 25, 'pageParam' => 'kpage', 'route' => self::ROUTE, 'params' => $on('kept')],
             ]),
         ]);
     }

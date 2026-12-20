@@ -143,6 +143,21 @@ class RetentionServiceTest extends RetentionTestCase
         $this->assertSame(0, $this->service()->notify($space));
     }
 
+    public function testOneNotificationPerSpace(): void
+    {
+        $space = $this->space();
+        $this->oldPost('First');
+        $this->listAll();
+        Notification::deleteAll(['class' => ContentDue::class]);
+        $this->assertSame(1, $this->service()->notify($space));
+
+        // The next run lists more: the new notification replaces the old.
+        $this->oldPost('Second');
+        $this->listAll();
+        $this->assertSame(1, $this->service()->notify($space));
+        $this->assertSame(1, (int)Notification::find()->where(['class' => ContentDue::class, 'user_id' => 2])->count());
+    }
+
     public function testNotificationTextAndLink(): void
     {
         // As HumHub sends it: in bulk, through the queue, and shown from the

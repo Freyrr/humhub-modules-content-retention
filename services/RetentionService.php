@@ -13,6 +13,7 @@ use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\Module;
 use humhub\modules\contentRetention\notifications\ContentDue;
+use humhub\modules\notification\models\Notification;
 use humhub\modules\space\models\Membership;
 use humhub\modules\space\models\Space;
 use Throwable;
@@ -47,11 +48,6 @@ class RetentionService
     {
         $this->module = $module;
         $this->vetoes = $vetoes ?? new VetoChecker($module);
-    }
-
-    public function getVetoChecker(): VetoChecker
-    {
-        return $this->vetoes;
     }
 
     /**
@@ -253,6 +249,9 @@ class RetentionService
             return 0;
         }
         try {
+            // One notification per space: each one shows the current list,
+            // so the earlier ones would only repeat it.
+            Notification::deleteAll(['class' => ContentDue::class, 'source_class' => Space::class, 'source_pk' => $space->id]);
             ContentDue::instance()
                 ->about($space)
                 ->sendBulk(static::adminQuery($space));
