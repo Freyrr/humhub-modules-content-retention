@@ -265,7 +265,7 @@ class VetoCheckerTest extends RetentionTestCase
         $dir = dirname(__DIR__, 3) . '/services/';
         preg_match_all("/(?:finish|fail|release)\\(\\\$item,\\s*(?:RetentionItem::\\w+,\\s*)?'([^']+)'\\)/", file_get_contents($dir . 'RetentionService.php'), $notes);
         // Reasons are sentences: "Pinned", not table names such as gallery_gallery.
-        preg_match_all("/^\\s+return '([A-Z][^']*)';$/m", file_get_contents($dir . 'VetoChecker.php'), $reasons);
+        preg_match_all("/^\\s+return '([A-Z][^']*)';\\r?$/m", file_get_contents($dir . 'VetoChecker.php'), $reasons);
         $texts = array_unique(array_merge($notes[1], $reasons[1], ['Module disabled in the space']));
         $this->assertContains('Deleted in the meantime', $texts);
         $this->assertContains('Keeping withdrawn', $texts);

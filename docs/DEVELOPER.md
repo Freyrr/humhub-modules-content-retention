@@ -342,6 +342,8 @@ elements) and in the cover of galleries.
 | `ContentActiveRecord::afterSave()` saves the content, which refreshes `stream_sort_date` and `updated_at`. | A new file version or an edit counts as activity. |
 | Saving a comment refreshes `stream_sort_date`; a like does not. | Likes are searched in the `like` table. |
 | `Content::getUrl()` returns the page of the record, not the permalink. | Both forms are searched as references. |
+| `BaseNotification::sendBulk()` goes through the queue, and `SocialActivity::__serialize()` keeps only the source and the originator: the payload is lost. | `ContentDue` reads the number of content and the first deletion date from the list of the space when it is shown or mailed (`testNotificationTextAndLink`). |
+| The `params` of `Sort` and `Pagination` replace the query parameters of their links and are where the current page and order are read from. | The lists of the space page pass the request parameters with `cguid` (`AdminAccessCest::testSpaceListsCanBePagedAndSorted`). |
 | `MemberListService::getAdminQuery()` returns every member of the space, not only its administrators. | The module selects the administrators itself (`RetentionService::adminQuery()`). |
 | `Like` has `content_id` (likes of comments too). | One query finds the likes of a content and of its comments. |
 | Public content of a space that became private keeps its visibility. | `ContentLabel::canRead()` checks the space too. |

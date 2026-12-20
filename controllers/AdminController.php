@@ -72,7 +72,7 @@ class AdminController extends Controller
             ]),
             'runs' => new ActiveDataProvider([
                 'query' => RetentionRun::find(),
-                'sort' => ['defaultOrder' => ['started_at' => SORT_DESC, 'id' => SORT_DESC], 'attributes' => ['id', 'started_at'], 'params' => $on('statistics')],
+                'sort' => ['defaultOrder' => ['started_at' => SORT_DESC, 'id' => SORT_DESC], 'attributes' => ['id', 'started_at'], 'sortParam' => 'rsort', 'params' => $on('statistics')],
                 'pagination' => ['pageSize' => 15, 'pageParam' => 'rpage', 'params' => $on('statistics')],
             ]),
             'logStatus' => $logStatus,
@@ -82,7 +82,7 @@ class AdminController extends Controller
                     ->with(['updatedBy']),
                 // Most recent outcomes first; deleted content not purged yet
                 // has no end date and comes after them.
-                'sort' => ['defaultOrder' => ['finished_at' => SORT_DESC, 'id' => SORT_DESC], 'attributes' => ['id', 'finished_at', 'status'], 'params' => $on('log')],
+                'sort' => ['defaultOrder' => ['finished_at' => SORT_DESC, 'id' => SORT_DESC], 'attributes' => ['id', 'finished_at', 'status'], 'sortParam' => 'lsort', 'params' => $on('log')],
                 'pagination' => ['pageSize' => 20, 'pageParam' => 'lpage', 'params' => $on('log')],
             ]),
         ]);

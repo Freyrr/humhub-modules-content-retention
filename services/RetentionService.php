@@ -252,11 +252,9 @@ class RetentionService
         if ($count === 0) {
             return 0;
         }
-        $first = $this->module->getMode() === Module::MODE_DELETE ? RetentionItem::find()->where(['id' => $ids])->min('delete_after') : null;
         try {
             ContentDue::instance()
                 ->about($space)
-                ->payload(['count' => $count, 'date' => $first])
                 ->sendBulk(static::adminQuery($space));
         } catch (Throwable $e) {
             // Not marked: the next run tries again.

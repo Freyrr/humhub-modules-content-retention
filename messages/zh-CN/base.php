@@ -167,6 +167,7 @@ return [
     'The content is kept and will not be listed again.' => '该内容已保留，将不会再被列出。',
     'The content is no longer due for deletion.' => '该内容不再待删除。',
     'The content may be listed again by the rule.' => '该内容可以再次被规则列出。',
+    'The content of {space} that was due for deletion has been kept or deleted since.' => '{space} 中待删除的内容此后已被保留或删除。',
     'The creation' => '创建时间',
     'The last activity' => '最后活动时间',
     'The last activity is the most recent of creation, edit, comments and likes.' => '最后活动是创建、编辑、评论和点赞中最近的一次。',

@@ -118,7 +118,10 @@ class SpaceController extends ContentContainerController
     private function renderPage(string $tab, SpaceSettingsForm $form)
     {
         $space = $this->contentContainer;
-        $on = static fn(string $tab) => ['tab' => $tab];
+        // The links of paging and sorting keep the request (other lists of
+        // the page) and must point into the space: the parameters are also
+        // where the current page and order are read from.
+        $on = static fn(string $tab) => array_merge(Yii::$app->request->getQueryParams(), ['tab' => $tab, 'cguid' => $space->guid]);
 
         return $this->render('index', [
             'space' => $space,
@@ -131,14 +134,14 @@ class SpaceController extends ContentContainerController
                 'query' => RetentionItem::find()
                     ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
                     ->with(['content.contentContainer']),
-                'sort' => ['defaultOrder' => ['delete_after' => SORT_ASC], 'attributes' => ['delete_after', 'listed_at'], 'params' => $on('due')],
+                'sort' => ['defaultOrder' => ['delete_after' => SORT_ASC], 'attributes' => ['delete_after', 'listed_at'], 'sortParam' => 'dsort', 'params' => $on('due')],
                 'pagination' => ['pageSize' => 25, 'pageParam' => 'dpage', 'params' => $on('due')],
             ]),
             'kept' => new ActiveDataProvider([
                 'query' => RetentionItem::find()
                     ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::STATUS_SAVED])
                     ->with(['content.contentContainer', 'updatedBy']),
-                'sort' => ['defaultOrder' => ['finished_at' => SORT_DESC], 'attributes' => ['finished_at'], 'params' => $on('kept')],
+                'sort' => ['defaultOrder' => ['finished_at' => SORT_DESC], 'attributes' => ['finished_at'], 'sortParam' => 'ksort', 'params' => $on('kept')],
                 'pagination' => ['pageSize' => 25, 'pageParam' => 'kpage', 'params' => $on('kept')],
             ]),
         ]);

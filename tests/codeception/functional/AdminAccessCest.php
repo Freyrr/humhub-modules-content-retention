@@ -186,6 +186,51 @@ class AdminAccessCest
         $I->see('Allow again');
     }
 
+    /**
+     * Every listed content can be reached: the links of paging and sorting
+     * of both lists stay in the space.
+     */
+    public function testSpaceListsCanBePagedAndSorted(FunctionalTester $I): void
+    {
+        $this->enable(2);
+        $I->amUser1();
+        for ($i = 1; $i <= 29; $i++) {
+            $this->oldPost(2, sprintf('Old note %02d', $i), Content::VISIBILITY_PUBLIC);
+        }
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        (new RetentionService($this->module()))->run();
+        $space = Space::findOne(['id' => 2]);
+        // With the old posts of the fixtures of the space: more than a page.
+        $this->check((int)RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->count() >= 29, '29 listed');
+        // The last listed is due last: it is on page 2 when sorted by date.
+        $last = RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->orderBy(['id' => SORT_DESC])->one();
+        RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', time() + 90 * 86400)], ['id' => $last->id]);
+        $lastText = $last->content->getPolymorphicRelation()->message;
+
+        $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid]);
+        $I->dontSee($lastText);
+        $I->click('2', '.pagination');
+        $I->seeResponseCodeIs(200);
+        $I->seeInCurrentUrl('dpage=2');
+        $I->see($lastText);
+        $I->see('Keep');
+
+        // Sorted by the deletion date, latest first: it comes first.
+        $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid]);
+        $I->click('Deleted from');
+        $I->seeResponseCodeIs(200);
+        $I->seeInCurrentUrl('dsort=-delete_after');
+        $I->see($lastText);
+
+        // The list of the kept content too.
+        RetentionItem::updateAll(['status' => RetentionItem::STATUS_SAVED, 'finished_at' => date('Y-m-d H:i:s'), 'updated_by' => 2]);
+        $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid, 'tab' => 'kept']);
+        $I->click('2', '.pagination');
+        $I->seeResponseCodeIs(200);
+        $I->seeInCurrentUrl('kpage=2');
+        $I->see('Allow again');
+    }
+
     public function testSpaceMembersAndOtherUsersCannotOpenThePage(FunctionalTester $I): void
     {
         $this->enable(2);

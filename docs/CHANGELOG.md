@@ -1,6 +1,12 @@
 Changelog
 =========
 
+1.1.1 (December 20, 2026)
+--------------------------
+- Fix: the notification to the space administrators always said "0 content" and never gave the deletion date: HumHub sends bulk notifications through the queue without their payload. The number of content and the first deletion date are now read from the list of the space when the notification is shown or mailed.
+- Fix: the links to the next pages and the sorting of the lists *Due for deletion* and *Kept by the space* gave a 404, so the content after the first 25 could not be reached or kept. They now stay in the space and keep the other parameters of the page.
+- Chg: the lists of the administration that share a page have their own sorting parameter.
+
 1.1.0 (December 15, 2026)
 --------------------------
 The module works in the spaces, with a notice period and the normal deletion

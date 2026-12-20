@@ -167,6 +167,7 @@ return [
     'The content is kept and will not be listed again.' => 'Der Inhalt bleibt erhalten und wird nicht mehr aufgelistet.',
     'The content is no longer due for deletion.' => 'Der Inhalt ist nicht mehr zur Löschung vorgesehen.',
     'The content may be listed again by the rule.' => 'Der Inhalt kann von der Regel wieder aufgelistet werden.',
+    'The content of {space} that was due for deletion has been kept or deleted since.' => 'Die zur Löschung anstehenden Inhalte von {space} wurden inzwischen behalten oder gelöscht.',
     'The creation' => 'Der Erstellung',
     'The last activity' => 'Der letzten Aktivität',
     'The last activity is the most recent of creation, edit, comments and likes.' => 'Die letzte Aktivität ist das Neueste aus Erstellung, Bearbeitung, Kommentaren und Likes.',

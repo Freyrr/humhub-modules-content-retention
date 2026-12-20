@@ -145,18 +145,42 @@ class RetentionServiceTest extends RetentionTestCase
 
     public function testNotificationTextAndLink(): void
     {
+        // As HumHub sends it: in bulk, through the queue, and shown from the
+        // stored record, which has no payload.
         $space = $this->space();
-        $notification = ContentDue::instance()->about($space)->payload(['count' => 3, 'date' => null]);
-        $notification->record = new Notification(['user_id' => 1]);
+        foreach (['First', 'Second', 'Third'] as $message) {
+            $this->oldPost($message);
+        }
+        $this->listAll();
+        Notification::deleteAll(['class' => ContentDue::class]);
+        $this->assertSame(1, $this->service()->notify($space));
+        $record = Notification::findOne(['class' => ContentDue::class, 'user_id' => 2]);
+        $this->assertNotNull($record);
+        $notification = $record->getBaseModel();
+        // The three posts, and the old posts of the fixtures of the space.
+        $due = (int)RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->count();
+        $this->assertGreaterThanOrEqual(3, $due);
 
-        $this->assertStringContainsString('3 content', strip_tags($notification->html()));
-        $this->assertStringContainsString($space->getDisplayName(), strip_tags($notification->html()));
+        $text = strip_tags($notification->html());
+        $this->assertStringContainsString($due . ' content', $text);
+        $this->assertStringContainsString($space->getDisplayName(), $text);
+        $this->assertStringContainsString('listed as due for deletion', $text);
+        $this->assertStringContainsString($due . ' content', $notification->getMailSubject());
         $this->assertStringContainsString('content-retention', $notification->getUrl());
         $this->assertStringStartsWith('http', $notification->getUrl());
 
-        $notification->payload(['count' => 1, 'date' => '2030-01-02 00:00:00']);
-        $this->assertStringContainsString('One content', strip_tags($notification->html()));
-        $this->assertStringContainsString('2030', strip_tags($notification->html()));
+        // In the mode that deletes: the first deletion date.
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        RetentionItem::updateAll(['delete_after' => '2030-01-02 00:00:00']);
+        $text = strip_tags($record->getBaseModel()->html());
+        $this->assertStringContainsString('will be deleted from', $text);
+        $this->assertStringContainsString('2030', $text);
+
+        // Read later: the text follows the list.
+        $this->service()->keep($this->item(Post::findOne(['message' => 'First'])), 2);
+        $this->assertStringContainsString(($due - 1) . ' content', strip_tags($record->getBaseModel()->html()));
+        RetentionItem::updateAll(['status' => RetentionItem::STATUS_SAVED]);
+        $this->assertStringContainsString('kept or deleted since', strip_tags($record->getBaseModel()->html()));
     }
 
     public function testKeptContentIsNeverListedAgain(): void
