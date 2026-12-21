@@ -46,6 +46,15 @@ class ContentDue extends BaseNotification
     }
 
     /**
+     * Without an originator the layout of HumHub would draw the small image
+     * of the space over the text: the space is named in the text instead.
+     */
+    public function getViewParams($params = [])
+    {
+        return array_merge(parent::getViewParams($params), ['space' => null]);
+    }
+
+    /**
      * @inheritdoc
      */
     public function getMailSubject()

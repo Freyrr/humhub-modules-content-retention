@@ -1,6 +1,10 @@
 Changelog
 =========
 
+1.1.3 (Unreleased)
+------------------
+- Fix: in the list of notifications the small image of the space was drawn over the text of the notification.
+
 1.1.2 (December 21, 2026)
 --------------------------
 Suggestions of the review of 1.1.1 by the HumHub Marketplace.

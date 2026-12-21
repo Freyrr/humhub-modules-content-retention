@@ -183,6 +183,9 @@ class RetentionServiceTest extends RetentionTestCase
         $this->assertStringContainsString($due . ' content', $notification->getMailSubject());
         $this->assertStringContainsString('content-retention', $notification->getUrl());
         $this->assertStringStartsWith('http', $notification->getUrl());
+        // No image of the space drawn over the text (there is no originator).
+        $this->assertNull($notification->getViewParams()['space']);
+        $this->assertStringNotContainsString('img-space', $notification->render());
 
         // In the mode that deletes: the first deletion date.
         $this->module()->settings->set('mode', Module::MODE_DELETE);
