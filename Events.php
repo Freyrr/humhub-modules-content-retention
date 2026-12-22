@@ -36,9 +36,7 @@ class Events
                 || !$module->isEnabledIn($menu->space)) {
                 return;
             }
-            $due = (int)RetentionItem::find()
-                ->where(['contentcontainer_id' => $menu->space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
-                ->count();
+            $due = (int)RetentionItem::findListed((int)$menu->space->contentcontainer_id)->count();
             $menu->addEntry(new MenuLink([
                 'label' => Yii::t('ContentRetentionModule.base', 'Due for deletion') . ($due > 0 ? ' (' . $due . ')' : ''),
                 'url' => $menu->space->createUrl('/content-retention/space'),

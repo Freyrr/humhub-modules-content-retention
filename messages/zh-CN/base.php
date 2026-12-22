@@ -192,5 +192,6 @@ return [
     '{count, plural, =1{One content} other{# content}} of {space} will be deleted from {date}. Check the list and keep what should stay.' => '{space} 的 {count} 条内容将从 {date} 起被删除。请检查列表并保留应保留的内容。',
     '{count, plural, =1{One content} other{# content}} of {space} {count, plural, =1{is} other{are}} listed as due for deletion. Check the list and keep what should stay.' => '{space} 的 {count} 条内容已被列为待删除。请检查列表并保留应保留的内容。',
     '{count} content could not be deleted for {attempts} runs or more and stay listed: see the Spaces tab.' => '{count} 条内容已连续 {attempts} 次或更多次运行无法删除，仍保持列出状态：请查看"空间"选项卡。',
+    '{count} spaces have listed content but no active administrator to tell: nothing is deleted there until they have one.' => '{count} 个空间有已列出的内容，但没有可通知的有效管理员：在有管理员之前，那里不会删除任何内容。',
     '{days} days' => '{days} 天',
 ];

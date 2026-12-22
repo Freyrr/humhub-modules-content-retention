@@ -192,5 +192,6 @@ return [
     '{count, plural, =1{One content} other{# content}} of {space} will be deleted from {date}. Check the list and keep what should stay.' => '{count, plural, =1{Un contenido} other{# contenidos}} de {space} se {count, plural, =1{eliminará} other{eliminarán}} a partir del {date}. Revisa la lista y conserva lo que deba quedarse.',
     '{count, plural, =1{One content} other{# content}} of {space} {count, plural, =1{is} other{are}} listed as due for deletion. Check the list and keep what should stay.' => '{count, plural, =1{Un contenido} other{# contenidos}} de {space} {count, plural, =1{está listado} other{están listados}} como pendientes de eliminación. Revisa la lista y conserva lo que deba quedarse.',
     '{count} content could not be deleted for {attempts} runs or more and stay listed: see the Spaces tab.' => '{count} contenidos no se han podido eliminar durante {attempts} ejecuciones o más y siguen listados: consulta la pestaña Espacios.',
+    '{count} spaces have listed content but no active administrator to tell: nothing is deleted there until they have one.' => '{count} espacios tienen contenidos listados pero ningún administrador activo a quien avisar: allí no se elimina nada hasta que tengan uno.',
     '{days} days' => '{days} días',
 ];

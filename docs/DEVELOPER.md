@@ -271,6 +271,7 @@ elements) and in the cover of galleries.
 | Case | What happens | Verified by |
 |---|---|---|
 | Another post links the page of the content or its permalink | Kept. | `testPostLinkedElsewhereIsNotListed`, `testReferenceMadeDuringTheNoticePeriodKeepsTheContent` |
+| Another record links a comment of the content | Kept: its permalink, or the address with `contentId` that the browser shows after it. | `VetoCheckerTest::testReferencedByALinkToOneOfItsComments` |
 | A comment of the content itself links it | Does not count. | `VetoCheckerTest` |
 | Another record links a file of the content or of its comments | Kept. | `VetoCheckerTest::testReferencedByFileGuid`, `testReferencedByFileGuidOfOneOfItsComments` |
 | A private message or a custom page made from a template links it | Kept (the JSON form `\/` is searched too). | `VetoCheckerTest::testReferencedInAPrivateMessage`, `testReferencedInACustomPageMadeFromATemplate`, `testPageUrlIsFoundInJson` |
@@ -289,6 +290,9 @@ elements) and in the cover of galleries.
 | Text of private content | Shown only to administrators who may see it in HumHub; the administration lists show no text at all. | `ContentLabelTest`, `AdminAccessCest::testPrivateContentIsNotReadableInThePreview`, `testSpacesTabShowsNoContent` |
 | Mode *List only* | Nothing is ever deleted. | `testListModeNeverDeletes` |
 | Switch to *List and delete* | Listed content gets a full notice period from that day and the administrators are notified again. | `testSwitchingToDeletionRestartsTheNoticePeriod` |
+| The mode is changed outside the settings page | The next run sees that the last one was in another mode and restarts the notice period too. | `testModeChangedOutsideTheSettingsPageRestartsTheNoticePeriod` |
+| Used, deleted, unpublished or moved while listed, in every mode but the simulation | Taken out of the list by the next run (`refreshList()`), counted as *no longer due*; deleted, unpublished and moved content is not shown any more at once (`RetentionItem::findListed()`). | `testTheListIsRefreshedByEveryRun`, `testUsedContentIsNotListedAgainAtOnce` |
+| Kept content is moved to another space | The decision follows it at the next run. | `testKeptContentFollowsItsContentToAnotherSpace` |
 
 ### 5. Deletion
 
@@ -306,6 +310,7 @@ elements) and in the cover of galleries.
 | A check fails with an error | Not deleted, tried again later. | `testCheckErrorAtDeletionKeepsTheContent` |
 | Content that keeps failing | Tried again after 1, 2, 4, 8, 16, then every 30 days; warning after three attempts. | `testFailedContentWaitsLonger` |
 | The content row disappears while its item is open | The item is closed as *gone*, without `content_id`. | `testGoneContentLeavesNoContentId` |
+| The mode is changed during a run | The run stops at the next content. | `testARunStopsWhenTheModeIsChanged` |
 | Two runs at the same time | The second one does nothing (mutex). | Module code |
 | Many spaces, much old content (first run after the activation) | At most `Module::$maxChecksPerRun` checks per run in all the spaces; the next run goes on from where this one stopped. | `testChecksOfARunAreLimitedForAllTheSpacesTogether` |
 | An unexpected error in one space | Logged and shown as a failed run; the other spaces are handled. | `testErrorInOneSpaceDoesNotStopTheOthers` |
@@ -316,7 +321,7 @@ elements) and in the cover of galleries.
 |---|---|---|
 | The module is disabled or uninstalled | Its tables are dropped. No content is ever in a state of the module, so nothing has to be put back. | Module code |
 | The notification system fails | The content is not marked as notified and not deleted; the next run notifies again, with the whole notice period from then. | `testFailedNotificationIsSentAgainAndDelaysTheDeletion` |
-| A space without administrators (its owner was deleted) | The notification has no recipient and counts as sent: the content is deleted after the notice period without anybody being told. Give the space an administrator to see its list. | Module code |
+| A space without active administrators (deleted or disabled) | Its list counts as not notified: nothing is deleted, and the administration page warns. An administrator who comes later is told and gets the whole notice period. | `testNothingIsDeletedInASpaceWithoutActiveAdministrators` |
 | The notification system stays broken | Nothing is deleted and the list keeps growing; every failure is in the error log (category `content-retention`). | Module code |
 | Several daily jobs left in a queue that was stuck | The first one runs; the others are skipped while the last daily run is less than 20 hours old (`Module::$minHoursBetweenRuns`). | `testQueuedJobsDoNotRepeatTheDailyRun` |
 | *Always activated*, or a space that disabled the module | The spaces of a run are found with one query, with the same answer as HumHub for each space. | `testEnabledSpacesAreTheOnesOfHumHub` |

@@ -6,6 +6,7 @@
 
 use humhub\components\View;
 use humhub\helpers\Html;
+use humhub\modules\contentRetention\Module;
 use humhub\modules\space\models\Space;
 use humhub\widgets\GridView;
 use yii\data\ArrayDataProvider;
@@ -13,6 +14,7 @@ use yii\data\ArrayDataProvider;
 /* @var $this View */
 /* @var $spaces ArrayDataProvider */
 
+$deletes = Yii::$app->getModule('content-retention')->getMode() === Module::MODE_DELETE;
 $fit = ['class' => 'cr-fit'];
 ?>
 <p class="text-body-secondary">
@@ -67,6 +69,8 @@ $fit = ['class' => 'cr-fit'];
         ],
         [
             'label' => Yii::t('ContentRetentionModule.base', 'Next deletion'),
+            // Nothing is deleted in the other modes.
+            'visible' => $deletes,
             'format' => 'date',
             'value' => static fn(array $row) => $row['next'],
             'headerOptions' => $fit,

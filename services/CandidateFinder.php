@@ -72,6 +72,22 @@ class CandidateFinder
         return $query !== null && $query->andWhere(['content.id' => $contentId])->exists();
     }
 
+    /**
+     * Those of the given content that still match the rule.
+     *
+     * @param int[] $contentIds
+     * @return int[]
+     */
+    public function matching(array $contentIds): array
+    {
+        $query = $this->query(false);
+
+        return $query === null ? [] : array_map('intval', $query
+            ->select('content.id')
+            ->andWhere(['content.id' => $contentIds])
+            ->column());
+    }
+
     private function query(bool $forListing = true): ?Query
     {
         if ($this->rule->contentTypes === []) {

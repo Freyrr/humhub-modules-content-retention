@@ -73,12 +73,18 @@ A content is not listed, and is kept at the end of the notice period, when:
 - it has a report of the Report Content module, open or not;
 - it has one of the protected topics;
 - its page URL (the link users copy from the browser), its permalink
-  (`/content/perma?id=…`) or the GUID of one of its files (or of the files of
+  (`/content/perma?id=…`), the link to one of its comments or the GUID of one of its files (or of the files of
   its comments) appears in the text of another post, comment, wiki page,
   message or custom page, or one of its files is the cover of a gallery;
 - its record cannot be loaded (for example because its module is disabled);
 - at the end of the notice period: it was edited, commented or liked since
   it was listed, or it no longer matches the rule of the space.
+
+Every run also takes out of the list the content that is no longer due:
+edited, commented or liked since it was listed, out of the rule, deleted,
+unpublished or moved to another space.
+
+Changing the mode stops a run that is deleting, at the next content.
 
 The text search is deliberately broad: a false match keeps the content.
 
@@ -105,7 +111,8 @@ see it in HumHub.
 ## Administration tabs
 
 - **Spaces:** the spaces that use the module, with their age, notice period,
-  number of content listed, failed and kept, and the next deletion. No text of
+  number of content listed, failed and kept, and the next deletion (in the
+  mode that deletes). No text of
   content is shown here.
 - **Log:** what happened to the listed content (kept by the space, kept by a
   check, deleted, purged by HumHub, restored after the deletion…), filtered
@@ -126,7 +133,9 @@ Above the tabs a warning appears when:
   HumHub do not run;
 - the last run took longer than 30 minutes (`Module::$slowRunMinutes`);
 - the last run failed;
-- content could not be deleted for three runs or more.
+- content could not be deleted for three runs or more;
+- a space has listed content but no active administrator who could be told:
+  nothing is deleted there until it has one.
 
 ## What is deleted
 

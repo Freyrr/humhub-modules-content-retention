@@ -13,9 +13,12 @@ set -euo pipefail
 SUITE="${1:-}"
 KEEP="${2:-}"
 [ "$SUITE" = "--keep" ] && { KEEP="--keep"; SUITE=""; }
-MODULE_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-DB=cr-test-db
-APP=cr-test-humhub
+# Git Bash on Windows: the Windows path, which Docker can mount (-W).
+MODULE_DIR="$(cd "$(dirname "$0")/../.." && (pwd -W 2> /dev/null || pwd))"
+# CR_TEST_NAME: other container names, to run parts of the suite at the same
+# time, each from its own copy of the module directory.
+DB="${CR_TEST_NAME:-cr-test}-db"
+APP="${CR_TEST_NAME:-cr-test}-humhub"
 IMAGE="${HUMHUB_IMAGE:-humhub/humhub:1.19}"
 
 if ! docker inspect "$DB" > /dev/null 2>&1; then
@@ -27,7 +30,8 @@ if ! docker inspect "$DB" > /dev/null 2>&1; then
         -e HUMHUB_PATH=/opt/humhub \
         -v "$MODULE_DIR:/opt/humhub/protected/modules/content-retention" \
         --entrypoint sleep "$IMAGE" infinity > /dev/null
-    until docker exec "$DB" mariadb -uroot -proot -e 'select 1' > /dev/null 2>&1; do sleep 2; done
+    # Over TCP: while it initialises, the server answers only on its socket.
+    until docker exec "$DB" mariadb -h127.0.0.1 --protocol=tcp -uroot -proot -e 'select 1' > /dev/null 2>&1; do sleep 2; done
     # The image entrypoint, replaced here, would initialise /data.
     docker exec "$APP" sh -c '
         set -e
@@ -51,9 +55,10 @@ fi
 
 docker exec "$APP" sh -c "cd /opt/humhub/protected/modules/content-retention/tests \
     && php /opt/humhub/protected/vendor/bin/codecept build > /dev/null \
-    && php -d 'error_reporting=E_ALL & ~E_DEPRECATED' /opt/humhub/protected/vendor/bin/codecept run $SUITE" || status=$?
+    && php -d 'error_reporting=E_ALL & ~E_DEPRECATED' /opt/humhub/protected/vendor/bin/codecept run $SUITE ${CR_TEST_FILE:-}" || status=$?
 
 if [ "$KEEP" != "--keep" ]; then
-    docker rm -f "$APP" "$DB" > /dev/null
+    # -v: with their anonymous volumes.
+    docker rm -f -v "$APP" "$DB" > /dev/null
 fi
 exit "${status:-0}"

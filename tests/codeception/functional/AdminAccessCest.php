@@ -117,6 +117,10 @@ class AdminAccessCest
         $I->dontSee('Restored #7');
         $I->see('Show all');
 
+        // Neither is an array.
+        $I->amOnRoute('/content-retention/admin', ['tab' => 'log', 'lstatus' => ['x']]);
+        $I->see('Restored #7');
+
         // A status that is not one of the log is ignored.
         $I->amOnRoute('/content-retention/admin', ['tab' => 'log', 'lstatus' => RetentionItem::STATUS_DUE]);
         $I->see('Restored #7');
@@ -139,6 +143,12 @@ class AdminAccessCest
         $I->see('Space 2');
         $I->see('365 days');
         $I->dontSee('Secret plan');
+        // No date of a deletion in the mode that only lists.
+        $I->dontSee('Next deletion');
+
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        $I->amOnRoute('/content-retention/admin', ['tab' => 'spaces']);
+        $I->see('Next deletion');
     }
 
     /**

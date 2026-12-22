@@ -219,7 +219,9 @@ class VetoChecker
         $files = $this->files($content, $record);
         // Permalinks with pretty URLs (/content/perma?id=5) and without
         // (index.php?r=content%2Fperma&id=5).
-        $patterns = ['perma?id=' . $content->id, 'perma&id=' . $content->id];
+        // The link to a comment opens the space with contentId=5&commentId=7:
+        // what users then copy from the browser.
+        $patterns = ['perma?id=' . $content->id, 'perma&id=' . $content->id, 'contentId=' . $content->id];
         $pagePattern = $this->pageUrlPattern($record);
         if ($pagePattern !== null) {
             $patterns[] = $pagePattern;
@@ -232,6 +234,8 @@ class VetoChecker
             $patterns[] = (string)$file['guid'];
         }
 
+        $hasComments = Comment::find()->where(['content_id' => $content->id])->exists();
+
         foreach ($this->module->referenceColumns as $table => $column) {
             if (!$this->tableExists($table, $column)) {
                 continue;
@@ -240,14 +244,15 @@ class VetoChecker
             foreach ($patterns as $pattern) {
                 $condition[] = ['like', $column, $pattern];
             }
-            $query = (new Query())->from($table)->where($condition);
             // The content itself and its own comments do not count.
+            $others = [];
             if ($table === 'comment') {
-                $query->andWhere(['<>', 'content_id', $content->id]);
+                $others = ['<>', 'content_id', $content->id];
             } elseif ($table === $record::tableName()) {
-                $query->andWhere(['<>', 'id', $record->getPrimaryKey()]);
+                $others = ['<>', 'id', $record->getPrimaryKey()];
             }
-            if ($query->exists()) {
+            if ((new Query())->from($table)->where($condition)->andWhere($others)->exists()
+                || ($hasComments && $this->hasLinkToComment($content, $table, $column, $others))) {
                 return $table;
             }
         }
@@ -262,6 +267,35 @@ class VetoChecker
         }
 
         return null;
+    }
+
+    /**
+     * Looks for permalinks to the comments of the content
+     * (/comment/perma?id=7, or index.php?r=comment%2Fperma&id=7 without
+     * pretty URLs). The texts with such links are few: their ids are read
+     * here, rather than searching the text once for each comment.
+     *
+     * @param array $others condition that leaves out the content itself
+     */
+    private function hasLinkToComment(Content $content, string $table, string $column, array $others): bool
+    {
+        $texts = (new Query())->select([$column])->from($table)
+            ->where(['OR',
+                ['like', $column, 'comment/perma'],
+                ['like', $column, 'comment\\/perma'],
+                ['like', $column, 'comment%2Fperma'],
+            ])
+            ->andWhere($others);
+        foreach ($texts->batch(200) as $rows) {
+            preg_match_all('~comment(?:\\\\?/|%2F)perma(?:\?|&|&amp;)id=(\d+)~i', implode("\n", array_column($rows, $column)), $matches);
+            if ($matches[1] !== [] && Comment::find()
+                ->where(['content_id' => $content->id, 'id' => array_unique($matches[1])])
+                ->exists()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

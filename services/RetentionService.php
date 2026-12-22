@@ -69,6 +69,13 @@ class RetentionService
             return [];
         }
         $mode = $this->module->getMode();
+        try {
+            // Before the run is recorded: when it fails, the next run does it.
+            $this->restartNoticeAfterModeChange($mode);
+        } catch (Throwable $e) {
+            $mutex->release(self::MUTEX);
+            throw $e;
+        }
         $run = new RetentionRun([
             'started_at' => date('Y-m-d H:i:s'),
             'trigger' => $trigger,
@@ -91,6 +98,7 @@ class RetentionService
             $run->save(false);
             $add($this->confirmDeleted());
             $counts['gone'] += $this->forgetGone();
+            $this->followMoved();
 
             $spaces = iterator_to_array($this->module->getEnabledSpaces(), false);
             $counts['released'] += $this->releaseOthers(array_map(static fn(Space $space) => (int)$space->contentcontainer_id, $spaces));
@@ -103,6 +111,10 @@ class RetentionService
             $this->module->settings->delete('resumeAfterSpace');
             $errors = [];
             foreach ($spaces as $i => $space) {
+                if ($this->module->getCurrentMode() !== $mode) {
+                    Yii::warning('Content retention: the mode was changed during the run, which stops here.', 'content-retention');
+                    break;
+                }
                 if ($budget <= 0) {
                     $this->module->settings->set('resumeAfterSpace', $spaces[$i - 1]->id);
                     Yii::info('Content retention: ' . (count($spaces) - $i) . ' spaces wait for the next run.', 'content-retention');
@@ -117,6 +129,13 @@ class RetentionService
                         $result = $this->deleteDue($rule, $limit);
                         $budget -= $result['handed'] + $result['kept'] + $result['failed'] + $result['released'] + $result['gone'];
                         $add($result);
+                    }
+                    if ($this->module->getCurrentMode() !== $mode) {
+                        // Stopped by the check at the top of the loop.
+                        continue;
+                    }
+                    if ($mode !== Module::MODE_SIMULATE) {
+                        $counts['released'] += $this->refreshList($rule);
                     }
                     if ($mode !== Module::MODE_SIMULATE && $budget > 0) {
                         $result = $this->listCandidates($rule, min($this->module->getMaxPerRun(), $budget), $budget);
@@ -244,11 +263,13 @@ class RetentionService
             ->select('id')
             ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES, 'notified_at' => null])
             ->column();
-        $count = count($ids);
-        if ($count === 0) {
+        if ($ids === []) {
             return 0;
         }
         try {
+            if (!$this->hasAdminToTell($space)) {
+                return 0;
+            }
             // One notification per space: each one shows the current list,
             // so the earlier ones would only repeat it.
             Notification::deleteAll(['class' => ContentDue::class, 'source_class' => Space::class, 'source_pk' => $space->id]);
@@ -268,6 +289,26 @@ class RetentionService
         RetentionItem::updateAll(['delete_after' => $date], ['AND', ['id' => $ids], ['<', 'delete_after', $date]]);
 
         return 1;
+    }
+
+    /**
+     * Whether the space has an active administrator who can be told. When
+     * it has none (all of them disabled), its list counts as not notified:
+     * nothing is deleted, and an administrator who comes later is told and
+     * gets the whole notice period.
+     */
+    private function hasAdminToTell(Space $space): bool
+    {
+        if (static::adminQuery($space)->exists()) {
+            return true;
+        }
+        RetentionItem::updateAll(
+            ['notified_at' => null],
+            ['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES],
+        );
+        Yii::warning('Content retention: space ' . $space->id . ' has no active administrator; nothing is deleted there.', 'content-retention');
+
+        return false;
     }
 
     /**
@@ -325,6 +366,7 @@ class RetentionService
         $due = RetentionItem::find()
             ->select(['files_count', 'files_size'])
             ->where(['status' => RetentionItem::ACTIVE_STATUSES, 'contentcontainer_id' => $containers ?: [0]])
+            ->andWhere(RetentionItem::stillThere())
             ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s', DailyRun::next())])
             ->andWhere(['NOT', ['notified_at' => null]]);
         if ($this->module->getMode() !== Module::MODE_DELETE) {
@@ -359,11 +401,13 @@ class RetentionService
 
     /**
      * Deletes the listed content of a space whose notice period is over.
+     * Stops as soon as the mode is no longer the one that deletes.
      *
      * @return array{handed: int, kept: int, failed: int, released: int, gone: int, vetoes: array<string, int>}
      */
     public function deleteDue(Rule $rule, int $limit): array
     {
+        $counts = ['handed' => 0, 'kept' => 0, 'failed' => 0, 'released' => 0, 'gone' => 0, 'vetoes' => []];
         $items = RetentionItem::find()
             ->where(['contentcontainer_id' => $rule->space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
             ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s')])
@@ -372,9 +416,14 @@ class RetentionService
             ->orderBy(['delete_after' => SORT_ASC, 'id' => SORT_ASC])
             ->limit(max(1, $limit))
             ->all();
+        if ($items === [] || !$this->hasAdminToTell($rule->space)) {
+            return $counts;
+        }
 
-        $counts = ['handed' => 0, 'kept' => 0, 'failed' => 0, 'released' => 0, 'gone' => 0, 'vetoes' => []];
         foreach ($items as $item) {
+            if ($this->module->getCurrentMode() !== Module::MODE_DELETE) {
+                break;
+            }
             $status = $this->deleteItem($item, $rule);
             if ($status === self::CHANGED) {
                 continue;
@@ -393,6 +442,96 @@ class RetentionService
         }
 
         return $counts;
+    }
+
+    /**
+     * Takes out of the list of a space, during the notice period too, the
+     * content that is no longer due: deleted by a user, unpublished, moved,
+     * used again, or out of the rule. Only what the database can tell in
+     * one query for many content; the other checks (references, reports,
+     * topics) are done before the deletion.
+     *
+     * @return int number of content no longer due
+     */
+    public function refreshList(Rule $rule): int
+    {
+        $containerId = (int)$rule->space->contentcontainer_id;
+        $finder = new CandidateFinder($rule);
+        $count = 0;
+        $afterId = 0;
+        do {
+            $rows = (new Query())
+                ->select(['ri.id', 'ri.content_id', 'c.state', 'c.contentcontainer_id'])
+                ->from(['ri' => RetentionItem::tableName()])
+                ->innerJoin(['c' => Content::tableName()], 'c.id = ri.content_id')
+                ->where(['ri.contentcontainer_id' => $containerId, 'ri.status' => RetentionItem::ACTIVE_STATUSES])
+                ->andWhere(['>', 'ri.id', $afterId])
+                ->orderBy(['ri.id' => SORT_ASC])
+                ->limit(500)
+                ->all();
+            if ($rows === []) {
+                break;
+            }
+            $afterId = (int)end($rows)['id'];
+            $used = array_flip($this->usedSinceListed(array_column($rows, 'id')));
+            $matching = array_flip($finder->matching(array_column($rows, 'content_id')));
+            $changes = [];
+            foreach ($rows as $row) {
+                $id = (int)$row['id'];
+                if ((int)$row['state'] === Content::STATE_DELETED) {
+                    $changes[RetentionItem::STATUS_RELEASED]['Deleted in the meantime'][] = $id;
+                } elseif ((int)$row['state'] !== Content::STATE_PUBLISHED) {
+                    $changes[RetentionItem::STATUS_RELEASED]['Not published any more'][] = $id;
+                } elseif ((int)$row['contentcontainer_id'] !== $containerId) {
+                    $changes[RetentionItem::STATUS_RELEASED]['Moved to another space'][] = $id;
+                } elseif (isset($used[$id])) {
+                    // Not listed again at once when the age counts from the creation.
+                    ContentCheck::remember((int)$row['content_id'], 'New activity', $this->module->recheckDays);
+                    $changes[RetentionItem::STATUS_KEPT]['New activity'][] = $id;
+                } elseif (!isset($matching[(int)$row['content_id']])) {
+                    $changes[RetentionItem::STATUS_KEPT]['No longer matches the rule'][] = $id;
+                }
+            }
+            foreach ($changes as $status => $notes) {
+                foreach ($notes as $note => $ids) {
+                    // The status again: an administrator may keep one meanwhile.
+                    $count += RetentionItem::updateAll(
+                        ['status' => $status, 'note' => $note, 'finished_at' => date('Y-m-d H:i:s')],
+                        ['id' => $ids, 'status' => RetentionItem::ACTIVE_STATUSES],
+                    );
+                }
+            }
+        } while (true);
+
+        return $count;
+    }
+
+    /**
+     * The items whose content was edited, commented or liked after it was
+     * listed: the same rule as VetoChecker::hasActivitySince().
+     *
+     * @return int[]
+     */
+    private function usedSinceListed(array $itemIds): array
+    {
+        $listed = new Expression('ri.listed_at');
+
+        return array_map('intval', (new Query())
+            ->select('ri.id')
+            ->from(['ri' => RetentionItem::tableName()])
+            ->innerJoin(['c' => Content::tableName()], 'c.id = ri.content_id')
+            ->where(['ri.id' => $itemIds])
+            ->andWhere(['OR',
+                ['>', 'c.updated_at', $listed],
+                ['>', 'c.stream_sort_date', $listed],
+                ['EXISTS', (new Query())->from(['cm' => 'comment'])
+                    ->where(new Expression('cm.content_id = c.id'))
+                    ->andWhere(['OR', ['>=', 'cm.created_at', $listed], ['>=', 'cm.updated_at', $listed]])],
+                ['EXISTS', (new Query())->from(['lk' => 'like'])
+                    ->where(new Expression('lk.content_id = c.id'))
+                    ->andWhere(['>=', 'lk.created_at', $listed])],
+            ])
+            ->column());
     }
 
     /**
@@ -540,6 +679,22 @@ class RetentionService
     }
 
     /**
+     * The settings page restarts the notice period when the mode changes to
+     * the one that deletes. The mode can also be changed elsewhere (console,
+     * configuration file, database): the last run tells.
+     */
+    private function restartNoticeAfterModeChange(string $mode): void
+    {
+        if ($mode !== Module::MODE_DELETE) {
+            return;
+        }
+        $last = RetentionRun::find()->orderBy(['started_at' => SORT_DESC, 'id' => SORT_DESC])->one();
+        if ($last !== null && $last->mode !== Module::MODE_DELETE) {
+            $this->restartNotice();
+        }
+    }
+
+    /**
      * After the switch to the mode that deletes: the content listed before
      * gets a full notice period from now, and the space administrators are
      * told again, with the date.
@@ -601,6 +756,25 @@ class RetentionService
         }
 
         return $result;
+    }
+
+    /**
+     * The decision to leave a content alone (kept by the space, restored)
+     * follows the content to its new space, where the administrators can see
+     * and withdraw it.
+     */
+    public function followMoved(): int
+    {
+        $moved = (new Query())
+            ->from(Content::tableName() . ' c')
+            ->where(new Expression('c.id = ' . RetentionItem::tableName() . '.content_id'))
+            ->andWhere(new Expression('c.contentcontainer_id <> ' . RetentionItem::tableName() . '.contentcontainer_id'));
+
+        return RetentionItem::updateAll(
+            ['contentcontainer_id' => new Expression('(SELECT c.contentcontainer_id FROM ' . Content::tableName()
+                . ' c WHERE c.id = ' . RetentionItem::tableName() . '.content_id)')],
+            ['AND', ['status' => [RetentionItem::STATUS_SAVED, RetentionItem::STATUS_RESTORED]], ['EXISTS', $moved]],
+        );
     }
 
     /**

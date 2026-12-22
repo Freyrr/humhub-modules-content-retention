@@ -59,7 +59,8 @@ class AdminController extends Controller
             return $this->redirect(['index']);
         }
 
-        $status = (string)Yii::$app->request->get('lstatus', '');
+        $status = Yii::$app->request->get('lstatus');
+        // Strict: an array (lstatus[]=...) is no status either.
         $logStatus = in_array($status, RetentionItem::LOG_STATUSES, true) ? $status : '';
 
         return $this->render('index', [
@@ -111,12 +112,16 @@ class AdminController extends Controller
         $rows = (new Query())
             ->select(['contentcontainer_id', 'status', 'n' => 'COUNT(*)', 'next' => 'MIN([[delete_after]])'])
             ->from(RetentionItem::tableName())
-            ->where(['status' => [...RetentionItem::ACTIVE_STATUSES, RetentionItem::STATUS_SAVED]])
+            ->where(['OR',
+                ['AND', ['status' => RetentionItem::ACTIVE_STATUSES], RetentionItem::stillThere()],
+                ['status' => RetentionItem::STATUS_SAVED],
+            ])
             ->groupBy(['contentcontainer_id', 'status'])
             ->all();
         foreach ($rows as $row) {
             $counts[(int)$row['contentcontainer_id']][$row['status']] = $row;
         }
+        $deletes = $this->module->getMode() === Module::MODE_DELETE;
         $result = [];
         foreach ($this->module->getEnabledSpaces() as $space) {
             $rule = $this->module->getRule($space);
@@ -129,7 +134,8 @@ class AdminController extends Controller
                 'due' => (int)($own[RetentionItem::STATUS_DUE]['n'] ?? 0),
                 'failed' => (int)($own[RetentionItem::STATUS_FAILED]['n'] ?? 0),
                 'kept' => (int)($own[RetentionItem::STATUS_SAVED]['n'] ?? 0),
-                'next' => $next === [] ? null : min($next),
+                // Nothing is deleted in the other modes.
+                'next' => $deletes && $next !== [] ? min($next) : null,
             ];
         }
 

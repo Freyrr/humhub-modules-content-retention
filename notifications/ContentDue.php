@@ -74,10 +74,7 @@ class ContentDue extends BaseNotification
     {
         $space = $this->source instanceof Space ? $this->source : null;
         $name = $space !== null ? $space->getDisplayName() : '';
-        $due = RetentionItem::find()->where([
-            'contentcontainer_id' => $space !== null ? $space->contentcontainer_id : 0,
-            'status' => RetentionItem::ACTIVE_STATUSES,
-        ]);
+        $due = RetentionItem::findListed($space !== null ? (int)$space->contentcontainer_id : 0);
         $params = [
             'count' => (int)(clone $due)->count(),
             'space' => $html ? Html::tag('strong', Html::encode($name)) : $name,

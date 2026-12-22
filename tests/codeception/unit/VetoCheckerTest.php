@@ -142,6 +142,34 @@ class VetoCheckerTest extends RetentionTestCase
         $this->assertSame('Referenced in comment', $this->checker()->veto($post->content));
     }
 
+    /** @dataProvider commentLinks */
+    public function testReferencedByALinkToOneOfItsComments(string $link): void
+    {
+        $post = $this->oldPost('With an answer');
+        $free = $this->oldPost('Free');
+        $comment = $this->comment($post, 'The answer');
+        $this->comment($free, 'Not linked');
+        // Its own comments do not count.
+        $text = strtr($link, ['{comment}' => $comment->id, '{content}' => $post->content->id]);
+        $this->comment($post, $text);
+        $this->assertNull($this->checker()->veto($post->content));
+
+        $this->createPost($text);
+
+        $this->assertSame('Referenced in post', $this->checker()->veto($post->content));
+        $this->assertNull($this->checker()->veto($free->content));
+    }
+
+    public static function commentLinks(): array
+    {
+        return [
+            'permalink' => ['See [this](https://example.com/comment/perma?id={comment}).'],
+            'no pretty URL' => ['See https://example.com/index.php?r=comment%2Fperma&id={comment}'],
+            'JSON' => ['{"text":"https:\/\/example.com\/comment\/perma?id={comment}"}'],
+            'copied from the browser' => ['See https://example.com/s/team/?contentId={content}&commentId={comment}'],
+        ];
+    }
+
     public function testReferencedInAPrivateMessage(): void
     {
         $this->requireTable('message_entry');

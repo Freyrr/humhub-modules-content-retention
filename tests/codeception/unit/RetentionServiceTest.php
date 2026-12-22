@@ -25,7 +25,9 @@ use humhub\modules\like\models\Like;
 use humhub\modules\notification\models\Notification;
 use humhub\modules\post\models\Post;
 use humhub\modules\space\models\Space;
+use humhub\modules\user\models\User;
 use Yii;
+use yii\base\Event;
 
 /**
  * The lifecycle of a content: listed, notified, kept by a space
@@ -860,6 +862,148 @@ class RetentionServiceTest extends RetentionTestCase
         $run->save(false);
         // Last run too old, last run failed.
         $this->assertCount(2, (new Statistics($this->module()))->warnings());
+    }
+
+    /** Used, deleted, unpublished or moved content leaves the list, also when nothing is deleted. */
+    public function testTheListIsRefreshedByEveryRun(): void
+    {
+        foreach ([Module::MODE_LIST, Module::MODE_DELETE] as $mode) {
+            $this->module()->settings->set('mode', $mode);
+            $posts = [];
+            foreach (['commented', 'liked', 'pinned', 'deleted', 'draft', 'moved', 'untouched'] as $name) {
+                $posts[$name] = $this->oldPost($name);
+            }
+            $this->service()->run();
+            foreach ($posts as $post) {
+                $this->assertSame(RetentionItem::STATUS_DUE, $this->item($post)->status);
+            }
+
+            $this->comment($posts['commented'], 'Still in use');
+            $like = new Like(['content_id' => $posts['liked']->content->id]);
+            $this->assertTrue($like->save());
+            Content::updateAll(['pinned' => 1], ['id' => $posts['pinned']->content->id]);
+            $this->assertTrue($posts['deleted']->softDelete());
+            Content::updateAll(['state' => Content::STATE_DRAFT], ['id' => $posts['draft']->content->id]);
+            Content::updateAll(['contentcontainer_id' => $this->space(3)->contentcontainer_id], ['id' => $posts['moved']->content->id]);
+
+            // Left out of the list at once, before the next run.
+            $listed = RetentionItem::findListed((int)$this->space()->contentcontainer_id)->select('content_id')->column();
+            foreach (['deleted', 'draft', 'moved'] as $name) {
+                $this->assertNotContains((int)$posts[$name]->content->id, array_map('intval', $listed), $name);
+            }
+
+            $this->assertSame(6, $this->service()->run()['released'], $mode);
+
+            $expected = [
+                'commented' => [RetentionItem::STATUS_KEPT, 'New activity'],
+                'liked' => [RetentionItem::STATUS_KEPT, 'New activity'],
+                'pinned' => [RetentionItem::STATUS_KEPT, 'No longer matches the rule'],
+                'deleted' => [RetentionItem::STATUS_RELEASED, 'Deleted in the meantime'],
+                'draft' => [RetentionItem::STATUS_RELEASED, 'Not published any more'],
+                'moved' => [RetentionItem::STATUS_RELEASED, 'Moved to another space'],
+                'untouched' => [RetentionItem::STATUS_DUE, null],
+            ];
+            foreach ($expected as $name => [$status, $note]) {
+                $item = $this->item($posts[$name]);
+                $this->assertSame([$status, $note], [$item->status, $item->note], $mode . ': ' . $name);
+            }
+        }
+    }
+
+    /** With the age from the creation, used content is not listed again at once. */
+    public function testUsedContentIsNotListedAgainAtOnce(): void
+    {
+        $this->module()->settings->set('ageBasis', Module::AGE_CREATED);
+        $post = $this->oldPost();
+        $this->service()->run();
+        $this->comment($post, 'Still in use');
+
+        $this->service()->run();
+        $this->service()->run();
+
+        $this->assertSame(RetentionItem::STATUS_KEPT, $this->item($post)->status);
+    }
+
+    public function testNothingIsDeletedInASpaceWithoutActiveAdministrators(): void
+    {
+        $post = $this->oldPost();
+        $this->listAll();
+        // Told while there was an administrator, or marked by version 1.1.
+        $this->makeDue();
+        $admins = RetentionService::adminQuery($this->space())->select('user.id')->column();
+        $this->assertNotEmpty($admins);
+        User::updateAll(['status' => User::STATUS_DISABLED], ['id' => $admins]);
+
+        $counts = $this->service()->run();
+
+        $this->assertSame([0, 0], [$counts['handed'], $counts['notified']]);
+        $item = $this->item($post);
+        $this->assertSame([RetentionItem::STATUS_DUE, null], [$item->status, $item->notified_at]);
+        $this->assertStringContainsString('no active administrator', implode(' ', (new Statistics($this->module()))->warnings()));
+
+        // An administrator again: told, with the whole notice period.
+        User::updateAll(['status' => User::STATUS_ENABLED], ['id' => $admins]);
+        $counts = $this->service()->run();
+        $this->assertSame([0, 1], [$counts['handed'], $counts['notified']]);
+        $item->refresh();
+        $this->assertNotNull($item->notified_at);
+        $this->assertEqualsWithDelta(time() + 30 * 86400, strtotime($item->delete_after), 10);
+        $this->assertSame([], (new Statistics($this->module()))->warnings());
+    }
+
+    /** The mode set from the console, the configuration file or the database. */
+    public function testModeChangedOutsideTheSettingsPageRestartsTheNoticePeriod(): void
+    {
+        $post = $this->oldPost();
+        $this->service()->run();
+        $this->makeDue();
+
+        $counts = $this->service()->run();
+
+        $this->assertSame(0, $counts['handed']);
+        $item = $this->item($post);
+        $this->assertSame(RetentionItem::STATUS_DUE, $item->status);
+        $this->assertEqualsWithDelta(time() + 30 * 86400, strtotime($item->delete_after), 10);
+
+        // Only once: the last run was already in the mode that deletes.
+        $this->makeDue();
+        $this->assertGreaterThanOrEqual(1, $this->service()->run()['handed']);
+    }
+
+    public function testARunStopsWhenTheModeIsChanged(): void
+    {
+        $this->oldPost('First');
+        $this->oldPost('Second');
+        $this->listAll();
+        $this->makeDue();
+        $stop = function (): void {
+            // As another process does: the settings loaded by the run stay.
+            Yii::$app->db->createCommand()->update('setting', ['value' => Module::MODE_SIMULATE],
+                ['module_id' => 'content-retention', 'name' => 'mode'])->execute();
+        };
+        Event::on(Post::class, Post::EVENT_AFTER_SOFT_DELETE, $stop);
+        try {
+            $counts = $this->service()->run();
+        } finally {
+            Event::off(Post::class, Post::EVENT_AFTER_SOFT_DELETE, $stop);
+        }
+
+        $this->assertSame(Module::MODE_DELETE, $this->module()->getMode());
+        $this->assertSame([1, 0], [$counts['handed'], $counts['listed']]);
+    }
+
+    public function testKeptContentFollowsItsContentToAnotherSpace(): void
+    {
+        $post = $this->oldPost();
+        $this->listAll();
+        $this->assertTrue($this->service()->keep($this->item($post), 2));
+        $other = (int)$this->space(3)->contentcontainer_id;
+        Content::updateAll(['contentcontainer_id' => $other], ['id' => $post->content->id]);
+
+        $this->service()->run();
+
+        $item = $this->item($post);
+        $this->assertSame([RetentionItem::STATUS_SAVED, $other], [$item->status, (int)$item->contentcontainer_id]);
     }
 
     private function listAll(): array

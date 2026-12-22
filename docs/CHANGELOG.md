@@ -4,6 +4,18 @@ Changelog
 1.1.3 (Unreleased)
 ------------------
 - Fix: in the list of notifications the small image of the space was drawn over the text of the notification.
+- Fix: in a space whose administrators are all disabled nobody was told, but the content was deleted after the notice period. Now nothing is deleted there, the administration page shows a warning, and an administrator who comes later is told and gets the whole notice period.
+- Fix: a link to a comment (its permalink, or the address of the space with `contentId` copied from the browser) did not keep the content.
+- Fix: when the mode was changed to *List and delete* outside the settings page (console, configuration file, database), content listed before was deleted without a new notice period.
+- Fix: a run went on deleting after the mode was changed; it now stops at the next content.
+- Fix: content that was used again, deleted, unpublished or moved stayed in the list until the end of the notice period, and forever with *List only*. Every run now refreshes the list; deleted, unpublished and moved content is left out of the page, the menu and the notification at once.
+- Fix: the decision to keep a content follows it when it is moved to another space, where it can be withdrawn.
+- Fix: the *Spaces* tab showed the date of the next deletion also when nothing is deleted.
+- Fix: error 500 of the administration page with a malformed status filter.
+
+Update from 1.1.0, 1.1.1 and 1.1.2: no change of the database. The list, the
+decisions of the spaces, the settings and the dates are kept; the first run
+takes out of the list the content that is no longer due.
 
 1.1.2 (December 21, 2026)
 --------------------------

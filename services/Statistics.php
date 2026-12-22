@@ -9,6 +9,7 @@ namespace humhub\modules\contentRetention\services;
 use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\Module;
+use humhub\modules\space\models\Space;
 use Yii;
 use yii\db\Query;
 
@@ -118,7 +119,35 @@ class Statistics
             ]);
         }
 
+        $alone = $this->spacesWithoutAdmin();
+        if ($alone > 0) {
+            $warnings[] = Yii::t('ContentRetentionModule.base', '{count} spaces have listed content but no active administrator to tell: nothing is deleted there until they have one.', [
+                'count' => $alone,
+            ]);
+        }
+
         return $warnings;
+    }
+
+    /**
+     * Spaces with listed content nobody was told about, because they have no
+     * active administrator.
+     */
+    private function spacesWithoutAdmin(): int
+    {
+        $containers = RetentionItem::find()
+            ->select('contentcontainer_id')
+            ->distinct()
+            ->where(['status' => RetentionItem::ACTIVE_STATUSES, 'notified_at' => null])
+            ->column();
+        $count = 0;
+        foreach ($containers === [] ? [] : Space::findAll(['contentcontainer_id' => $containers]) as $space) {
+            if (!RetentionService::adminQuery($space)->exists()) {
+                $count++;
+            }
+        }
+
+        return $count;
     }
 
     /**

@@ -11,6 +11,8 @@ use humhub\modules\content\models\Content;
 use humhub\modules\user\models\User;
 use Yii;
 use yii\db\ActiveQuery;
+use yii\db\Expression;
+use yii\db\Query;
 
 /**
  * A content listed as due for deletion in a space, and what happened to it.
@@ -99,6 +101,29 @@ class RetentionItem extends ActiveRecord
     public function isActive(): bool
     {
         return in_array($this->status, self::ACTIVE_STATUSES, true);
+    }
+
+    /**
+     * The list of a space as it is shown: content deleted, unpublished or
+     * moved by a user is left out at once, and taken out of the list by the
+     * next run.
+     */
+    public static function findListed(int $contentContainerId): ActiveQuery
+    {
+        return static::find()
+            ->where([self::tableName() . '.contentcontainer_id' => $contentContainerId, self::tableName() . '.status' => self::ACTIVE_STATUSES])
+            ->andWhere(self::stillThere());
+    }
+
+    /** Condition: the content is still published in the space of the item. */
+    public static function stillThere(): array
+    {
+        $table = self::tableName();
+
+        return ['EXISTS', (new Query())
+            ->from(['still' => Content::tableName()])
+            ->where(new Expression("still.id = $table.content_id AND still.contentcontainer_id = $table.contentcontainer_id"))
+            ->andWhere(['still.state' => Content::STATE_PUBLISHED])];
     }
 
     /**

@@ -137,6 +137,21 @@ class Module extends ContentContainerModule
             ? $mode : self::MODE_SIMULATE;
     }
 
+    /**
+     * The mode as it is stored now: a run that takes long must notice that
+     * an administrator changed it, and stop.
+     */
+    public function getCurrentMode(): string
+    {
+        if ($this->settings->isFixed('mode')) {
+            return $this->getMode();
+        }
+        $mode = $this->settings->getUncached('mode', self::MODE_SIMULATE);
+
+        return in_array($mode, [self::MODE_SIMULATE, self::MODE_LIST, self::MODE_DELETE], true)
+            ? $mode : self::MODE_SIMULATE;
+    }
+
     public function getMinRetentionDays(): int
     {
         return self::days($this->settings->get('minRetentionDays'), self::DEFAULT_MIN_RETENTION_DAYS, self::MIN_RETENTION_DAYS);

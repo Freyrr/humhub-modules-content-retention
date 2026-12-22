@@ -137,8 +137,7 @@ class SpaceController extends ContentContainerController
             'form' => $form,
             'nextRun' => DailyRun::next(),
             'due' => new ActiveDataProvider([
-                'query' => RetentionItem::find()
-                    ->where(['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES])
+                'query' => RetentionItem::findListed((int)$space->contentcontainer_id)
                     ->with(['content.contentContainer']),
                 'sort' => ['defaultOrder' => ['delete_after' => SORT_ASC], 'attributes' => ['delete_after', 'listed_at'], 'sortParam' => 'dsort', 'route' => self::ROUTE, 'params' => $on('due')],
                 'pagination' => ['pageSize' => 25, 'pageParam' => 'dpage', 'route' => self::ROUTE, 'params' => $on('due')],
