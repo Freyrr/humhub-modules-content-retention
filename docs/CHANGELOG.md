@@ -1,8 +1,8 @@
 Changelog
 =========
 
-1.1.3 (Unreleased)
-------------------
+1.1.3 (December 23, 2026)
+--------------------------
 - Fix: in the list of notifications the small image of the space was drawn over the text of the notification.
 - Fix: in a space whose administrators are all disabled nobody was told, but the content was deleted after the notice period. Now nothing is deleted there, the administration page shows a warning, and an administrator who comes later is told and gets the whole notice period.
 - Fix: a link to a comment (its permalink, or the address of the space with `contentId` copied from the browser) did not keep the content.
