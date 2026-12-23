@@ -1,0 +1,93 @@
+name: HumHub versions
+
+# The module against the versions of HumHub: the oldest one it supports, the
+# current one, and the nightly builds of the next ones, so that a change of
+# HumHub (its database, its classes) is known before it is released.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays at 05:23 UTC.
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Only this tag of the image humhub/humhub (for example 1.20.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: humhub-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  versions:
+    name: Choose the versions
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.choose.outputs.images }}
+    steps:
+      - id: choose
+        env:
+          IMAGE: ${{ inputs.image }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -n "$IMAGE" ]; then
+            [[ "$IMAGE" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Not a tag: $IMAGE"; exit 1; }
+            images="[\"$IMAGE\"]"
+          elif [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
+            images='["1.19.0", "stable", "stable-nightly", "experimental-nightly"]'
+          else
+            images='["1.19.0", "stable"]'
+          fi
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Tests (HumHub ${{ matrix.image }}, ${{ matrix.suite }})
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The next minor version, in development: shown, but not a failure of the module.
+    continue-on-error: ${{ matrix.image == 'experimental-nightly' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.versions.outputs.images) }}
+        suite: [unit, functional]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the tests of the module
+        env:
+          HUMHUB_IMAGE: humhub/humhub:${{ matrix.image }}
+        run: bash tests/bin/run-humhub-tests.sh ${{ matrix.suite }}
+
+  update:
+    name: Update of the module (HumHub ${{ matrix.image }})
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The next minor version, in development: shown, but not a failure of the module.
+    continue-on-error: ${{ matrix.image == 'experimental-nightly' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.versions.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The old versions come from the tags.
+          fetch-depth: 0
+      - name: Update from every released version
+        env:
+          HUMHUB_IMAGE: humhub/humhub:${{ matrix.image }}
+        run: bash tests/bin/test-upgrade.sh
+      - name: Update together with HumHub, from the oldest supported version
+        if: matrix.image != '1.19.0'
+        env:
+          HUMHUB_IMAGE_BEFORE: humhub/humhub:1.19.0
+          HUMHUB_IMAGE: humhub/humhub:${{ matrix.image }}
+        run: bash tests/bin/test-upgrade.sh "$(git tag --list 'v*' --sort=-version:refname | head -1)"

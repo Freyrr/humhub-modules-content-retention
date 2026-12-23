@@ -29,7 +29,7 @@ EXCLUDED_DIRS = {
     "__pycache__",
     "docker",
 }
-EXCLUDED_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
+EXCLUDED_FILES = {".gitattributes", ".DS_Store", "Thumbs.db", "desktop.ini"}
 EXCLUDED_PREFIXES = ("backup",)
 # Development tools: build, fixture, screenshot and demo-data scripts and the
 # Docker test stack, and the Italian screenshots of the README. They are kept

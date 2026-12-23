@@ -33,6 +33,9 @@ verified on an installation with Mail, Gallery, Custom Pages and Report
 Content: a renamed table is skipped by the checks (`VetoCheckerTest::testMissingReferenceTablesAreSkipped`),
 so a reference there would not be found.
 
+`unit/HumHubContractTest` and the script of the next section are the ones to
+run first on a new version of HumHub.
+
 The unit tests enable the module in space 2 of the HumHub fixtures, in the
 mode that lists.
 
@@ -45,7 +48,49 @@ mode that lists.
 | `unit/ConsoleCommandsTest` | The console commands |
 | `unit/ConfigureFormTest` | The global settings and the settings of a space within the limits |
 | `unit/DailyRunTest` | The date of the next daily run |
+| `unit/HumHubContractTest` | What the module takes for granted in HumHub: tables, columns and their types, classes and methods, the form of the links; the whole life of a content with every form of the rule, without any error, also hidden in the log |
 | `functional/AdminAccessCest` | Access to the administration and to the page of the space, keeping content, settings of a space |
+
+## New versions of HumHub and updates of the module
+
+```
+# The tests on another version of HumHub (any tag of the Docker image)
+HUMHUB_IMAGE=humhub/humhub:1.20.0 bash tests/bin/run-humhub-tests.sh
+# Only what the module takes for granted in HumHub: about a minute
+HUMHUB_IMAGE=humhub/humhub:1.20.0 CR_TEST_FILE=HumHubContractTest bash tests/bin/run-humhub-tests.sh unit
+
+# The update from every released version to the code of this folder
+bash tests/bin/test-upgrade.sh
+# From one version, and HumHub updated together with the module
+HUMHUB_IMAGE_BEFORE=humhub/humhub:1.19.0 HUMHUB_IMAGE=humhub/humhub:1.20.0 bash tests/bin/test-upgrade.sh v1.1.2
+```
+
+A check that cannot read a renamed table is skipped or keeps every content,
+without an error for the user: `HumHubContractTest` fails instead, and says
+which column or method changed. **When a query of the module reads a new
+column, or the module calls a new method of HumHub, add it to its lists.**
+
+`test-upgrade.sh` installs each released version (the git tags) on a real
+HumHub, fills it with its demo data and replaces the code with the one of
+this folder. It checks that settings, list, dates, decisions, log and history
+are the same after the update, that the notifications left in the queue are
+sent and shown, that the next run deletes only the content whose notice
+period is over, that uninstalling removes the tables, and that the tables
+after the update are those of a new installation. The last one fails when
+`m261215_000000_initial` is changed instead of adding a migration.
+
+`.github/workflows/humhub.yml` runs all of this on GitHub: on every push with
+HumHub 1.19.0 and the current stable version, and every Monday also with the
+nightly builds of the next ones. A failure with `experimental-nightly` (the
+next minor version, still in development) does not fail the workflow: read
+its jobs. The workflow can also be started by hand for one version.
+
+**HumHub 1.20** (in development, build of December 23, 2026): its
+notifications are rewritten and the module does not work there yet. The table
+`notification` has no `source_class` and `source_pk`, and `BaseNotification`
+no `about()`, `sendBulk()`, `getViewParams()` and `html()`. `category()` is
+static there, so PHP stops with a fatal error as soon as `ContentDue` is
+loaded, for example by the queue.
 
 ## Development environment and screenshots
 
