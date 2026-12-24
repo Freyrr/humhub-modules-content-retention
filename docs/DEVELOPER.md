@@ -19,12 +19,16 @@ The tests need Docker. From the module root:
 ```
 bash tests/bin/run-humhub-tests.sh            # unit and functional
 bash tests/bin/run-humhub-tests.sh unit --keep  # keep the containers for faster reruns
+DB_ENGINE=mysql bash tests/bin/run-humhub-tests.sh unit   # on MySQL 8.4
 php tests/bin/check-translations.php          # every language translates every text
 ```
 
-The script starts MariaDB and the official `humhub/humhub:1.19` image (which
-ships Codeception and the HumHub test suite), installs the test database,
-enables the module and runs the suites. It also creates minimal tables of
+The script starts MariaDB 11 (MySQL 8.4 with `DB_ENGINE=mysql`) and the
+official `humhub/humhub:1.19` image (which ships Codeception and the HumHub
+test suite), installs the test database, enables the module and runs the
+suites. The containers are `content-retention-test-*-ENGINE`; containers left
+by an earlier run are reused only when they run the HumHub asked for, mount
+this folder and have a complete install, and are recreated otherwise. It also creates minimal tables of
 modules that are not part of the core (`report_content`, `gallery_gallery`,
 `message_entry`, `custom_pages_template_element_content`), with only the
 columns the checks read, so that those checks are tested too. The names of
@@ -50,8 +54,27 @@ mode that lists.
 | `unit/DailyRunTest` | The date of the next daily run |
 | `unit/HumHubContractTest` | What the module takes for granted in HumHub: tables, columns and their types, classes and methods, the form of the links; the whole life of a content with every form of the rule, without any error, also hidden in the log |
 | `functional/AdminAccessCest` | Access to the administration and to the page of the space, keeping content, settings of a space |
+| `functional/CoreEventsCest` | The web event of `config.php` through a real request: the entry *Due for deletion* in the menu of a space. The daily run of the cron, triggered by a real `CronController`, is in `HumHubContractTest` |
 
 ## New versions of HumHub and updates of the module
+
+Before a release, the matrix runs everything:
+
+```
+bash tests/bin/run-humhub-matrix.sh
+HUMHUB_VERSIONS="1.19.6 1.20.0" bash tests/bin/run-humhub-matrix.sh
+DB_ENGINES=mariadb SKIP_UPGRADE=1 bash tests/bin/run-humhub-matrix.sh
+```
+
+The unit and functional suites on every version of HumHub in
+`HUMHUB_VERSIONS` (default 1.19.0, the oldest `module.json` accepts; 1.19.5;
+1.19.6, the latest) on MariaDB 11 and MySQL 8.4, then `test-upgrade.sh` on
+the latest version and both engines: from the version published on the
+Marketplace (asked to it at the start; `FROM_MODULE` overrides it) and from
+the latest tag, and from the published version with HumHub updated from the
+oldest version of the list. A summary at the end, the logs in
+`tests/docker/matrix/`. When a new HumHub comes out, add it to
+`HUMHUB_VERSIONS`.
 
 ```
 # The tests on another version of HumHub (any tag of the Docker image)
@@ -63,6 +86,8 @@ HUMHUB_IMAGE=humhub/humhub:1.20.0 CR_TEST_FILE=HumHubContractTest bash tests/bin
 bash tests/bin/test-upgrade.sh
 # From one version, and HumHub updated together with the module
 HUMHUB_IMAGE_BEFORE=humhub/humhub:1.19.0 HUMHUB_IMAGE=humhub/humhub:1.20.0 bash tests/bin/test-upgrade.sh v1.1.2
+# On MySQL 8.4
+DB_ENGINE=mysql bash tests/bin/test-upgrade.sh v1.1.1
 ```
 
 A check that cannot read a renamed table is skipped or keeps every content,
@@ -73,11 +98,16 @@ column, or the module calls a new method of HumHub, add it to its lists.**
 `test-upgrade.sh` installs each released version (the git tags) on a real
 HumHub, fills it with its demo data and replaces the code with the one of
 this folder. It checks that settings, list, dates, decisions, log and history
-are the same after the update, that the notifications left in the queue are
-sent and shown, that the next run deletes only the content whose notice
+are the same after the update, that the update and the notifications left
+in the queue wrote no error and no warning in the log of HumHub (the table
+`log`; the start and the end of a rebuild of the search index, which the core
+writes as warnings, are left out; mail goes to files), that the notifications
+are sent and shown, that the unit and functional suites of this folder pass
+on the updated database (`SUITES=0` leaves them out), that the next run deletes only the content whose notice
 period is over, that uninstalling removes the tables, and that the tables
 after the update are those of a new installation. The last one fails when
-`m261215_000000_initial` is changed instead of adding a migration.
+`m261215_000000_initial` is changed instead of adding a migration. The
+containers are `content-retention-upgrade-ENGINE-VERSION-*`.
 
 `.github/workflows/humhub.yml` runs all of this on GitHub: on every push with
 HumHub 1.19.0 and the current stable version, and every Monday also with the

@@ -229,6 +229,23 @@ class HumHubContractTest extends RetentionTestCase
     }
 
     /**
+     * The daily run of the cron, triggered as "cron/run" triggers it, by a
+     * real controller of the core: the other handlers of the core write to
+     * its output. A constant renamed fails at the loading of config.php, but
+     * an event the core stops triggering, or triggers with another shape,
+     * fails nowhere: the content is simply never purged. The job the
+     * handler pushes runs at once in the tests (Instant queue) and records
+     * its run. The menu of the space is in functional/CoreEventsCest.
+     */
+    public function testTheDailyRunOfTheCronRunsTheRetention(): void
+    {
+        $this->assertSame(0, (int)RetentionRun::find()->count());
+        (new CronController('cron', Yii::$app))->trigger(CronController::EVENT_ON_DAILY_RUN);
+        $this->assertSame(1, (int)RetentionRun::find()->where(['trigger' => RetentionRun::TRIGGER_CRON])->count(),
+            'The daily run of the cron did not run the retention.');
+    }
+
+    /**
      * The groups of the administrators of a space, as HumHub stores them.
      */
     public function testAdministratorsOfASpaceAreFound(): void
