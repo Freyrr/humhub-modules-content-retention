@@ -1,7 +1,7 @@
 Changelog
 =========
 
-1.2.0 (Unreleased)
+1.2.0 (December 26, 2026)
 ------------------
 - Enh: the links written in the texts of the platform are read once per run instead of once per content. With 260,000 comments a check takes a few milliseconds instead of seconds.
 - Enh: a run stops after 45 minutes (`Module::$maxRunMinutes`), before HumHub ends the job, and the next one goes on from there; an interrupted run is shown as a warning and no longer makes the next one start again from the first spaces.
