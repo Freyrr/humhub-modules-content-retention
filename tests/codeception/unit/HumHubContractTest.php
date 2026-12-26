@@ -280,8 +280,11 @@ class HumHubContractTest extends RetentionTestCase
         ];
         foreach ($links as $kind => $link) {
             $other = $this->createPost('See ' . $link);
+            // As a new run does: the texts are read again.
+            $checker->reset();
             $this->assertSame('Referenced in post', $checker->veto($post->content), "$kind: $link");
             $this->assertNotFalse($other->hardDelete());
+            $checker->reset();
             $this->assertNull($checker->veto($post->content), $kind);
         }
     }

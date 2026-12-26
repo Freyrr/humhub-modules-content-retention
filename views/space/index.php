@@ -22,6 +22,8 @@ use yii\data\ActiveDataProvider;
 /* @var $rule Rule */
 /* @var $form SpaceSettingsForm */
 /* @var $nextRun int */
+/* @var $dueParams array */
+/* @var $keptParams array */
 /* @var $due ActiveDataProvider */
 /* @var $kept ActiveDataProvider */
 
@@ -75,6 +77,8 @@ $params = ['days' => $rule->retentionDays, 'notice' => $rule->noticeDays, 'types
                 'mode' => $mode,
                 'form' => $form,
                 'nextRun' => $nextRun,
+                'dueParams' => $dueParams,
+                'keptParams' => $keptParams,
                 'due' => $due,
                 'kept' => $kept,
             ],

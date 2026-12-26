@@ -15,6 +15,7 @@ use yii\data\ActiveDataProvider;
 
 /* @var $this View */
 /* @var $space Space */
+/* @var $keptParams array page and order of the list */
 /* @var $kept ActiveDataProvider */
 
 $fit = ['class' => 'cr-fit'];
@@ -55,7 +56,7 @@ $fit = ['class' => 'cr-fit'];
         [
             'format' => 'raw',
             'value' => static fn(RetentionItem $item) => Link::light(Yii::t('ContentRetentionModule.base', 'Allow again'))
-                ->post($space->createUrl('/content-retention/space/allow', ['id' => $item->id]))
+                ->post($space->createUrl('/content-retention/space/allow', ['id' => $item->id] + $keptParams))
                 ->confirm(null, Yii::t('ContentRetentionModule.base', 'Allow the rule to list this content again? It gets a new notice period first.'))
                 ->sm(),
             'contentOptions' => $fit,

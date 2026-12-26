@@ -112,6 +112,27 @@ class Module extends ContentContainerModule
      */
     public int $maxRetryDays = 30;
 
+    /**
+     * A run stops after this many minutes and the next one goes on from
+     * there. Less than the hour after which the queue of HumHub kills a job
+     * (longRunningJobTtr of the queue module): change them together.
+     */
+    public int $maxRunMinutes = 45;
+
+    /**
+     * The administrators of a space are told about newly listed content at
+     * most once in this many days. The notice period of a content starts
+     * when they are told.
+     */
+    public int $noticeIntervalDays = 7;
+
+    /**
+     * The administrators of a space are reminded this many days before
+     * listed content is deleted, at most once per $noticeIntervalDays.
+     * 0: no reminder.
+     */
+    public int $reminderDays = 3;
+
     /** A run longer than this many minutes is shown as a warning. */
     public int $slowRunMinutes = 30;
 

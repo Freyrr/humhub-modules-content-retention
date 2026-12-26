@@ -6,9 +6,10 @@
    than the age set for the space. Content that passes the checks is
    **listed as due for deletion**. Nothing changes for the users: the content
    stays where it is, visible as before.
-2. The administrators of the space get a notification and find the list in
-   the space menu, under *Due for deletion*. They can **keep** any content:
-   it is never listed again.
+2. The administrators of the space get a notification, at most once a week,
+   and find the list in the space menu, under *Due for deletion*. They can
+   **keep** any content: it is never listed again. The notice period starts
+   with the notification; a reminder follows three days before the deletion.
 3. At the end of the **notice period** the content is checked again. Content
    kept, edited, commented, liked, pinned or linked in the meantime stays; the
    rest is **deleted the normal way of HumHub**, as when a user deletes it.
@@ -59,7 +60,9 @@ notified again.
 On the page *Due for deletion* of the space, tab *Settings*, the space
 administrators choose the age, the notice period and the content types,
 within the limits above. Until they change them, the space follows the
-global defaults, also when these change. *Use the values of the platform*
+global defaults, also when these change. A value equal to the one of the
+platform follows it too: a space that changes only the age still follows
+the notice period and the content types. *Use the values of the platform*
 goes back to the defaults.
 
 A change applies from the next daily run; content already listed keeps its
@@ -86,7 +89,8 @@ unpublished or moved to another space.
 
 Changing the mode stops a run that is deleting, at the next content.
 
-The text search is deliberately broad: a false match keeps the content.
+A link in any text keeps the content, also in a private message or in a post
+that is old itself.
 
 **Activity.** With *Count the age from: The last activity*, a new comment, a
 like (also of a comment), an edit or a new version of a file makes the
@@ -100,7 +104,8 @@ were deleted stays, empty, until someone deletes it.
 ## The page of the space
 
 *Due for deletion* lists the content of the space with the date it will be
-deleted (in the mode that deletes) and a *Keep* button. *Kept* lists the
+deleted (in the mode that deletes) and a *Keep* button; *Keep selected*
+keeps all the content chosen with the checkboxes. *Kept* lists the
 content kept by the administrators, who kept it and when, with an *Allow
 again* button: the content may then be listed again, with a new notice
 period.
@@ -132,7 +137,7 @@ Above the tabs a warning appears when:
   than two days ago and never ran: the cron jobs or the queue worker of
   HumHub do not run;
 - the last run took longer than 30 minutes (`Module::$slowRunMinutes`);
-- the last run failed;
+- the last run failed, or was interrupted before its end;
 - content could not be deleted for three runs or more;
 - a space has listed content but no active administrator who could be told:
   nothing is deleted there until it has one.
@@ -156,6 +161,9 @@ Set in the configuration of the module (`common.php`):
 |---|---|---|
 | `recheckDays` | 30 | Content kept by a check is checked again after this many days. Saving the settings checks again the content kept for a reason that depends on a changed setting (content types, archived content, protected topics). A check that failed with an error is tried again after 1, 2, 4… days, at most this many. |
 | `runHistoryDays` | 730 | Days the history of the runs is kept. |
+| `noticeIntervalDays` | 7 | The administrators of a space are told about newly listed content at most once in this many days. 1: every day. |
+| `reminderDays` | 3 | They are reminded this many days before the deletion, at most once per `noticeIntervalDays`. 0: no reminder. |
+| `maxRunMinutes` | 45 | A run stops after this many minutes and the next one goes on from there. Keep it below `longRunningJobTtr` of the queue module of HumHub (one hour). |
 | `slowRunMinutes` | 30 | A run longer than this is shown as a warning. |
 | `maxChecksPerRun` | 5000 | Content checked by a run in all the spaces together. When it is reached, the next run goes on from the space where this one stopped. |
 | `minHoursBetweenRuns` | 20 | A daily job queued less than this many hours after the last daily run is skipped (jobs left in a queue that was stuck). |

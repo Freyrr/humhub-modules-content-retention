@@ -49,7 +49,7 @@ class AdminAccessCest
             $module->settings->delete($name);
         }
         foreach (Space::find()->all() as $space) {
-            foreach (['retentionDays', 'noticeDays', 'contentTypes'] as $name) {
+            foreach (['retentionDays', 'noticeDays', 'contentTypes', 'toldAt', 'remindedUntil'] as $name) {
                 $module->settings->contentContainer($space)->delete($name);
             }
         }
@@ -204,14 +204,14 @@ class AdminAccessCest
     {
         $this->enable(2);
         $I->amUser1();
-        for ($i = 1; $i <= 29; $i++) {
+        for ($i = 1; $i <= 55; $i++) {
             $this->oldPost(2, sprintf('Old note %02d', $i), Content::VISIBILITY_PUBLIC);
         }
         $this->module()->settings->set('mode', Module::MODE_DELETE);
         (new RetentionService($this->module()))->run();
         $space = Space::findOne(['id' => 2]);
         // With the old posts of the fixtures of the space: more than a page.
-        $this->check((int)RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->count() >= 29, '29 listed');
+        $this->check((int)RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->count() >= 55, '55 listed');
         // The last listed is due last: it is on page 2 when sorted by date.
         $last = RetentionItem::find()->where(['status' => RetentionItem::STATUS_DUE])->orderBy(['id' => SORT_DESC])->one();
         RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', time() + 90 * 86400)], ['id' => $last->id]);
@@ -224,6 +224,9 @@ class AdminAccessCest
         $I->seeInCurrentUrl('dpage=2');
         $I->see($lastText);
         $I->see('Keep');
+        // The buttons of page 2 come back to page 2.
+        $I->seeElement('a[href*="space%2Fkeep"][href*="dpage=2"]');
+        $I->seeElement('form#content-retention-keep[action*="dpage=2"]');
 
         // Sorted by the deletion date, latest first: it comes first.
         $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid]);
@@ -253,6 +256,40 @@ class AdminAccessCest
         $I->seeResponseCodeIs(200);
         $I->seeInCurrentUrl('kpage=2');
         $I->see('Allow again');
+    }
+
+    public function testSelectedContentIsKeptTogether(FunctionalTester $I): void
+    {
+        $this->enable(2);
+        $this->enable(3);
+        $I->amUser1();
+        $ids = [];
+        foreach (['First note', 'Second note', 'Third note'] as $text) {
+            $ids[] = $this->oldPost(2, $text, Content::VISIBILITY_PUBLIC)->content->id;
+        }
+        $elsewhere = $this->oldPost(3, 'Of another space', Content::VISIBILITY_PUBLIC)->content->id;
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        (new RetentionService($this->module()))->run();
+        $item = static fn(int $contentId) => RetentionItem::findOne(['content_id' => $contentId]);
+        $space = Space::findOne(['id' => 2]);
+
+        $I->amOnRoute('/content-retention/space', ['cguid' => $space->guid]);
+        $I->see('Keep selected');
+        $I->dontSee('<span');
+        $I->seeElement('input[name="ids[]"][form="content-retention-keep"][value="' . $item($ids[0])->id . '"]');
+        // An id of another space is not touched, whatever is sent.
+        $I->sendAjaxPostRequest($space->createUrl('/content-retention/space/keep-selected'), [
+            'ids' => [$item($ids[0])->id, $item($ids[1])->id, $item($elsewhere)->id, 'x', ['y']],
+        ]);
+
+        $status = array_map(static fn(int $id) => $item($id)->status, [...$ids, $elsewhere]);
+        $this->check($status === ['saved', 'saved', 'due', 'due'], 'Only the selected content of the space is kept: ' . json_encode($status));
+        // Only by POST, only for administrators of the space.
+        $I->amOnRoute('/content-retention/space/keep-selected', ['cguid' => $space->guid]);
+        $I->seeResponseCodeIsClientError();
+        $I->amUser2(true);
+        $I->sendAjaxPostRequest($space->createUrl('/content-retention/space/keep-selected'), ['ids' => [$item($ids[2])->id]]);
+        $this->check($item($ids[2])->status === 'due', 'Not by a user who is not an administrator');
     }
 
     public function testSpaceMembersAndOtherUsersCannotOpenThePage(FunctionalTester $I): void

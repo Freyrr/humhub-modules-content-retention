@@ -1,6 +1,22 @@
 Changelog
 =========
 
+1.2.0 (Unreleased)
+------------------
+- Enh: the links written in the texts of the platform are read once per run instead of once per content. With 260,000 comments a check takes a few milliseconds instead of seconds.
+- Enh: a run stops after 45 minutes (`Module::$maxRunMinutes`), before HumHub ends the job, and the next one goes on from there; an interrupted run is shown as a warning and no longer makes the next one start again from the first spaces.
+- Enh: the space administrators are told about new content once a week (`Module::$noticeIntervalDays`) instead of every day; the notice period starts when they are told.
+- Enh: a reminder three days before the deletion (`Module::$reminderDays`), at most once a week.
+- Enh: several content can be kept together; *Keep* and *Allow again* go back to the same page of the list, which shows 50 content.
+- Fix: old content was kept because of a link to a content with a longer id that starts the same way (15 and 1599).
+- Fix: a space that changed one setting no longer followed the platform for the others. Only what differs from the platform is stored now.
+
+Update from 1.1.x: no change of the database. The list, the decisions, the
+settings and the dates are kept. A space that saved its settings before keeps
+all the values stored then; saving them again leaves out those equal to the
+platform. Content kept because of a wrong match is checked again within
+about a month.
+
 1.1.3 (December 23, 2026)
 --------------------------
 - Fix: in the list of notifications the small image of the space was drawn over the text of the notification.

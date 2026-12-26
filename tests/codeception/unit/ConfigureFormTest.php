@@ -211,6 +211,28 @@ class ConfigureFormTest extends RetentionTestCase
         $this->assertSame(700, $this->module()->getRule($space)->retentionDays);
     }
 
+    /** A space that changes one value still follows the platform for the others. */
+    public function testSpaceStoresOnlyWhatDiffersFromThePlatform(): void
+    {
+        $space = $this->space();
+        $form = new SpaceSettingsForm($this->module(), $space);
+        $form->retentionDays = 500;
+        $this->assertTrue($form->save(), json_encode($form->getErrors()));
+
+        $this->module()->settings->set('noticeDays', 60);
+        $this->module()->settings->set('contentTypes', Post::class . ',humhub\modules\some\models\Other');
+        $rule = $this->module()->getRule($space);
+        $this->assertSame([500, 60], [$rule->retentionDays, $rule->noticeDays]);
+        $this->assertCount(2, $rule->contentTypes);
+
+        // Back to the age of the platform: nothing of its own is left.
+        $this->module()->settings->set('contentTypes', Post::class);
+        $form = new SpaceSettingsForm($this->module(), $space);
+        $form->retentionDays = 365;
+        $this->assertTrue($form->save());
+        $this->assertFalse((new SpaceSettingsForm($this->module(), $space))->isCustomized());
+    }
+
     public function testSpaceFormStaysWithinTheLimits(): void
     {
         $this->module()->settings->set('minRetentionDays', 180);

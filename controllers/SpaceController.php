@@ -29,6 +29,9 @@ class SpaceController extends ContentContainerController
 {
     public const TABS = ['due', 'kept', 'settings'];
 
+    /** Page and order of the lists: an action goes back to where it was started. */
+    private const LIST_PARAMS = ['due' => ['dpage', 'dsort'], 'kept' => ['kpage', 'ksort']];
+
     /**
      * The route of the links of paging and sorting: the page may have been
      * opened from another action (the settings of the module in the space).
@@ -42,7 +45,7 @@ class SpaceController extends ContentContainerController
     {
         return [
             [ControllerAccess::RULE_LOGGED_IN_ONLY],
-            [ControllerAccess::RULE_POST => ['keep', 'allow', 'reset']],
+            [ControllerAccess::RULE_POST => ['keep', 'keep-selected', 'allow', 'reset']],
         ];
     }
 
@@ -98,7 +101,27 @@ class SpaceController extends ContentContainerController
             $this->view->error(Yii::t('ContentRetentionModule.base', 'The content is no longer due for deletion.'));
         }
 
-        return $this->redirect($this->contentContainer->createUrl('/content-retention/space'));
+        return $this->redirectToList('due');
+    }
+
+    /** Keeps the content chosen in the list. */
+    public function actionKeepSelected()
+    {
+        $ids = Yii::$app->request->post('ids');
+        $ids = is_array($ids) ? array_filter($ids, 'is_scalar') : [];
+        $service = new RetentionService($this->module);
+        $kept = 0;
+        // Only the list of this space, whatever was sent.
+        foreach ($ids === [] ? [] : RetentionItem::findAll(['id' => array_map('intval', $ids), 'contentcontainer_id' => $this->contentContainer->contentcontainer_id]) as $item) {
+            $kept += $service->keep($item, (int)Yii::$app->user->id) ? 1 : 0;
+        }
+        if ($kept > 0) {
+            $this->view->success(Yii::t('ContentRetentionModule.base', '{count, plural, =1{One content is kept} other{# content are kept}} and will not be listed again.', ['count' => $kept]));
+        } else {
+            $this->view->error(Yii::t('ContentRetentionModule.base', 'No content was kept.'));
+        }
+
+        return $this->redirectToList('due');
     }
 
     public function actionAllow($id)
@@ -108,7 +131,19 @@ class SpaceController extends ContentContainerController
             $this->view->success(Yii::t('ContentRetentionModule.base', 'The content may be listed again by the rule.'));
         }
 
-        return $this->redirect($this->contentContainer->createUrl('/content-retention/space', ['tab' => 'kept']));
+        return $this->redirectToList('kept');
+    }
+
+    private function redirectToList(string $tab)
+    {
+        return $this->redirect($this->contentContainer->createUrl('/content-retention/space', ['tab' => $tab] + $this->listParams($tab)));
+    }
+
+    /** @return array<string, string> the page and the order of a list in this request */
+    private function listParams(string $tab): array
+    {
+        return array_filter(Yii::$app->request->getQueryParams(),
+            static fn($value, $name) => in_array($name, self::LIST_PARAMS[$tab], true) && is_string($value), ARRAY_FILTER_USE_BOTH);
     }
 
     private function findItem(int $id): RetentionItem
@@ -136,11 +171,13 @@ class SpaceController extends ContentContainerController
             'rule' => $this->module->getRule($space),
             'form' => $form,
             'nextRun' => DailyRun::next(),
+            'dueParams' => $this->listParams('due'),
+            'keptParams' => $this->listParams('kept'),
             'due' => new ActiveDataProvider([
                 'query' => RetentionItem::findListed((int)$space->contentcontainer_id)
                     ->with(['content.contentContainer']),
                 'sort' => ['defaultOrder' => ['delete_after' => SORT_ASC], 'attributes' => ['delete_after', 'listed_at'], 'sortParam' => 'dsort', 'route' => self::ROUTE, 'params' => $on('due')],
-                'pagination' => ['pageSize' => 25, 'pageParam' => 'dpage', 'route' => self::ROUTE, 'params' => $on('due')],
+                'pagination' => ['pageSize' => 50, 'pageParam' => 'dpage', 'route' => self::ROUTE, 'params' => $on('due')],
             ]),
             'kept' => new ActiveDataProvider([
                 'query' => RetentionItem::find()

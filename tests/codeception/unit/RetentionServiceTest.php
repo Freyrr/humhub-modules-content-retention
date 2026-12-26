@@ -16,6 +16,7 @@ use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\Module;
 use humhub\modules\contentRetention\notifications\ContentDue;
+use humhub\modules\contentRetention\notifications\DeletionSoon;
 use humhub\modules\contentRetention\services\DailyRun;
 use humhub\modules\contentRetention\services\RetentionService;
 use humhub\modules\contentRetention\services\Statistics;
@@ -153,11 +154,175 @@ class RetentionServiceTest extends RetentionTestCase
         Notification::deleteAll(['class' => ContentDue::class]);
         $this->assertSame(1, $this->service()->notify($space));
 
-        // The next run lists more: the new notification replaces the old.
+        // A week later there is more: the new notification replaces the old.
         $this->oldPost('Second');
         $this->listAll();
+        $this->toldDaysAgo(7);
         $this->assertSame(1, $this->service()->notify($space));
         $this->assertSame(1, (int)Notification::find()->where(['class' => ContentDue::class, 'user_id' => 2])->count());
+    }
+
+    /**
+     * Content gets old every day: the administrators are told once a week,
+     * and what was listed in between gets its whole notice period from then.
+     */
+    public function testAdministratorsAreToldOnceAWeek(): void
+    {
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        $this->oldPost('First');
+        $this->assertSame(1, $this->service()->run()['notified']);
+
+        $second = $this->oldPost('Second');
+        $this->assertSame(0, $this->service()->run()['notified']);
+        $item = $this->item($second);
+        $this->assertNull($item->notified_at);
+        // The date shown already counts from the next notification.
+        $this->assertEqualsWithDelta(time() + (7 + 30) * 86400 - 43200, strtotime($item->delete_after), 60);
+
+        // Not told yet: not deleted, even if its date were over.
+        RetentionItem::updateAll(['delete_after' => self::OLD], ['id' => $item->id]);
+        $this->assertSame(0, $this->service()->run()['handed']);
+
+        $this->toldDaysAgo(6);
+        $this->assertSame(0, $this->service()->run()['notified']);
+        $this->toldDaysAgo(7);
+        $this->assertSame(1, $this->service()->run()['notified']);
+        $item = $this->item($second);
+        $this->assertNotNull($item->notified_at);
+        $this->assertEqualsWithDelta(time() + 30 * 86400, strtotime($item->delete_after), 60);
+        $this->assertSame(1, (int)Notification::find()->where(['class' => ContentDue::class, 'user_id' => 2])->count());
+    }
+
+    public function testReminderBeforeTheDeletion(): void
+    {
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        $first = $this->oldPost('First');
+        $second = $this->oldPost('Second');
+        $later = $this->oldPost('Later');
+        $this->service()->run();
+        $reminders = static fn() => (int)Notification::find()->where(['class' => DeletionSoon::class, 'user_id' => 2])->count();
+        $in = fn(Post $post, int $days) => RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', time() + $days * 86400 - 600)], ['id' => $this->item($post)->id]);
+        // The old posts of the fixtures keep their dates, a month from now.
+        $in($first, 5);
+        $this->service()->run();
+        $this->assertSame(0, $reminders());
+
+        $in($first, 3);
+        $in($second, 6);
+        $this->assertSame(1, $this->service()->run()['notified']);
+        $this->assertSame(1, $reminders());
+        $notification = Notification::findOne(['class' => DeletionSoon::class, 'user_id' => 2])->getBaseModel();
+        $text = strip_tags($notification->html());
+        $this->assertStringContainsString('Reminder: 2 content', $text);
+        $this->assertStringContainsString(Yii::$app->formatter->asDate($this->item($first)->delete_after, 'medium'), $text);
+        $this->assertStringContainsString('Reminder', $notification->getMailSubject());
+        $this->assertNotSame('', $notification->render());
+
+        // Told once, also for what follows in the next days.
+        $in($second, 2);
+        $this->assertSame(0, $this->service()->run()['notified']);
+        // What comes after that is announced on its own.
+        $this->module()->settings->contentContainer($this->space())->set('remindedUntil', date('Y-m-d H:i:s', time() + 2 * 86400));
+        $in($later, 3);
+        $this->assertSame(1, $this->service()->run()['notified']);
+        $this->assertSame(1, $reminders());
+
+        // Everything kept: the text does not promise a deletion.
+        RetentionItem::updateAll(['status' => RetentionItem::STATUS_SAVED]);
+        $this->assertStringContainsString('kept or deleted since',
+            strip_tags(Notification::findOne(['class' => DeletionSoon::class, 'user_id' => 2])->getBaseModel()->html()));
+    }
+
+    public function testNoReminderWhenNothingIsDeleted(): void
+    {
+        $this->oldPost();
+        $this->service()->run();
+        RetentionItem::updateAll(['delete_after' => date('Y-m-d H:i:s', time() + 86400)]);
+        $this->assertSame(0, $this->service()->run()['notified']);
+
+        $this->module()->settings->set('mode', Module::MODE_DELETE);
+        $this->module()->reminderDays = 0;
+        try {
+            $this->assertSame(0, $this->service()->remind($this->space()));
+        } finally {
+            $this->module()->reminderDays = 3;
+        }
+        $this->assertSame(1, $this->service()->remind($this->space()));
+    }
+
+    /** The run stops in time, before the queue kills it, and the next one goes on. */
+    public function testARunStopsWhenItsTimeIsOver(): void
+    {
+        $space3 = $this->space(3);
+        $this->enableIn($space3);
+        $this->oldPost('Old post of space 2');
+        $other = $this->oldPost('Old post of space 3', $space3);
+        $service = new class ($this->module()) extends RetentionService {
+            public function listCandidates(\humhub\modules\contentRetention\services\Rule $rule, int $limit, ?int $maxChecked = null): array
+            {
+                $result = parent::listCandidates($rule, $limit, $maxChecked);
+                // The time is over after the first space.
+                (new \ReflectionProperty(RetentionService::class, 'deadline'))->setValue($this, time());
+
+                return $result;
+            }
+        };
+
+        $counts = $service->run();
+        $this->assertSame(1, $counts['spaces']);
+        // What was listed is announced all the same.
+        $this->assertSame(1, $counts['notified']);
+        $this->assertSame(2, (int)$this->module()->settings->get('resumeAfterSpace'));
+        $this->assertNotNull(RetentionRun::find()->one()->finished_at);
+
+        $this->assertSame(2, $this->service()->run()['spaces']);
+        $this->assertSame(RetentionItem::STATUS_DUE, $this->item($other)->status);
+        $this->assertNull($this->module()->settings->get('resumeAfterSpace'));
+    }
+
+    /** The last space, cut short every day, would never be finished: it comes first next time. */
+    public function testTheLastSpaceIsFirstWhenItWasCutShort(): void
+    {
+        $space3 = $this->space(3);
+        $this->enableIn($space3);
+        $this->oldPost('Old post of space 2');
+        $this->oldPost('Old post of space 3', $space3);
+        $service = new class ($this->module()) extends RetentionService {
+            public function listCandidates(\humhub\modules\contentRetention\services\Rule $rule, int $limit, ?int $maxChecked = null): array
+            {
+                if ($rule->space->id === 3) {
+                    (new \ReflectionProperty(RetentionService::class, 'deadline'))->setValue($this, time());
+                }
+
+                return parent::listCandidates($rule, $limit, $maxChecked);
+            }
+        };
+
+        $this->assertSame(2, $service->run()['spaces']);
+        // The next run starts after space 2.
+        $this->assertSame(2, (int)$this->module()->settings->get('resumeAfterSpace'));
+    }
+
+    /** A run that is killed leaves the space it was working on, and a warning. */
+    public function testAnInterruptedRunIsContinuedAndShown(): void
+    {
+        $service = $this->service();
+        foreach (['deadline' => time() + 60, 'progressAt' => time() - 61, 'currentSpace' => 2] as $name => $value) {
+            (new \ReflectionProperty(RetentionService::class, $name))->setValue($service, $value);
+        }
+        $this->oldPost();
+        $service->listCandidates($this->rule(), 10);
+        $this->assertSame(2, (int)$this->module()->settings->get('resumeAfterSpace'));
+
+        $warnings = function (int $minutesAgo): array {
+            RetentionRun::deleteAll();
+            (new RetentionRun(['started_at' => date('Y-m-d H:i:s', time() - $minutesAgo * 60), 'trigger' => 'cron', 'mode' => 'list']))->save(false);
+
+            return (new Statistics($this->module()))->warnings();
+        };
+        // Still running, perhaps.
+        $this->assertSame([], $warnings(50));
+        $this->assertStringContainsString('interrupted', implode($warnings(100)));
     }
 
     public function testNotificationTextAndLink(): void
@@ -1021,6 +1186,11 @@ class RetentionServiceTest extends RetentionTestCase
     {
         $this->module()->settings->set('mode', Module::MODE_DELETE);
         RetentionItem::updateAll(['delete_after' => self::OLD, 'notified_at' => self::OLD]);
+    }
+
+    private function toldDaysAgo(int $days): void
+    {
+        $this->module()->settings->contentContainer($this->space())->set('toldAt', time() - $days * 86400);
     }
 
     /** The newest item of a post. */

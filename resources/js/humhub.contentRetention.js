@@ -1,6 +1,6 @@
 /**
- * Content Retention: the settings form of the administration page and the
- * filter of the log.
+ * Content Retention: the settings form of the administration page, the
+ * filter of the log and the selection in the list of a space.
  *
  * @license AGPL-3.0-or-later
  */
@@ -81,7 +81,43 @@ humhub.module('contentRetention', function (module, require, $) {
         update();
     };
 
+    /** The list of a space: "Keep selected", with the number of content chosen. */
+    var initSelection = function (form) {
+        var boxes = $('input.cr-one');
+        var all = $('input.cr-all');
+        var button = form.find('[type=submit]');
+        var confirmed = false;
+
+        var update = function () {
+            var count = boxes.filter(':checked').length;
+            button.prop('disabled', count === 0).find('.cr-count').text(count > 0 ? '(' + count + ')' : '');
+            all.prop('checked', count > 0 && count === boxes.length)
+                .prop('indeterminate', count > 0 && count < boxes.length);
+        };
+        all.on('change', function () {
+            boxes.prop('checked', this.checked);
+            update();
+        });
+        boxes.on('change', update);
+        form.on('submit', function (event) {
+            if (confirmed) {
+                return;
+            }
+            event.preventDefault();
+            modal.confirm({body: form.data('confirm-text')}).then(function (yes) {
+                if (yes) {
+                    confirmed = true;
+                    form[0].submit();
+                }
+            });
+        });
+        update();
+    };
+
     var init = function () {
+        $('#content-retention-keep').each(function () {
+            initSelection($(this));
+        });
         $('#content-retention-settings').each(function () {
             initSettings($(this));
         });

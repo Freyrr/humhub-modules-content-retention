@@ -9,6 +9,7 @@ namespace contentRetention\unit;
 use contentRetention\RetentionTestCase;
 use humhub\modules\content\models\Content;
 use humhub\modules\contentRetention\Module;
+use humhub\modules\contentRetention\services\ReferenceIndex;
 use humhub\modules\contentRetention\services\VetoChecker;
 use humhub\modules\space\models\Space;
 use humhub\modules\topic\models\Topic;
@@ -311,31 +312,195 @@ class VetoCheckerTest extends RetentionTestCase
     }
 
     /**
-     * The page URL pattern takes the id parameter itself, not a parameter
-     * that ends with "id" (pid=15).
+     * The page of a record is recognised by its route and its whole id, in
+     * every form its link can have.
+     *
+     * @dataProvider pageLinks
      */
-    public function testPageUrlPatternTakesTheIdParameter(): void
+    public function testPageKey(string $url, ?string $key): void
     {
-        $pattern = new \ReflectionMethod(VetoChecker::class, 'pageUrlPattern');
-        $pattern->setAccessible(true);
-        $checker = new VetoChecker($this->module());
-        $record = new class (['id' => 15]) extends \humhub\modules\post\models\Post {
-            public $fakeUrl = '';
+        $this->assertSame($key, ReferenceIndex::pageKey($url));
+    }
 
-            public function getUrl($scheme = false)
-            {
-                return $this->fakeUrl;
+    public static function pageLinks(): array
+    {
+        $key = 'post/post/view#15';
+
+        return [
+            'pretty' => ['https://example.com/s/team/post/post/view?id=15', $key],
+            'other space, more parameters' => ['/s/other/post/post/view?x=1&id=15&cguid=abc', $key],
+            'not pretty' => ['https://example.com/index.php?r=post%2Fpost%2Fview&id=15', $key],
+            'not pretty, HTML' => ['/index.php?r=post%2Fpost%2Fview&amp;cguid=a-b&amp;id=15', $key],
+            'JSON' => ['https:\/\/example.com\/s\/team\/post\/post\/view?id=15', $key],
+            'a parameter that ends with id' => ['/s/team/post/post/view?pid=7&id=15', $key],
+            'only a parameter that ends with id' => ['/s/team/post/post/view?pid=15', null],
+            'longer id' => ['/s/team/post/post/view?id=150', 'post/post/view#150'],
+            'a hash in the route' => ['/app#/s/team/post/post/view?id=15', $key],
+            'no id' => ['/s/team/wiki/page', null],
+        ];
+    }
+
+    /**
+     * A link to content 1599 does not keep content 15: the oldest content
+     * has the shortest ids.
+     */
+    public function testALinkToALongerIdIsNoReference(): void
+    {
+        $post = $this->oldPost();
+        $id = $post->content->id;
+        $comment = $this->comment($post, 'An answer');
+        $this->makeOld($post->content);
+        $this->createPost("See /content/perma?id={$id}99, /s/team/?contentId={$id}99, /comment/perma?id={$comment->id}99 and "
+            . str_replace('id=' . $post->id, 'id=' . $post->id . '99', $post->content->getUrl()));
+        // A comment with the same number as the content is not the content.
+        $this->createPost("See https://example.com/comment/perma?id=$id");
+        $sameNumber = \humhub\modules\comment\models\Comment::findOne(['id' => $id]);
+
+        $expected = $sameNumber !== null && (int)$sameNumber->content_id === (int)$id ? 'Referenced in post' : null;
+        $this->assertSame($expected, $this->checker()->veto($post->content));
+
+        $this->createPost("Among others,/content/perma?id=$id.");
+        $this->assertSame('Referenced in post', $this->checker()->veto($post->content));
+    }
+
+    /** The texts are read once; before a deletion, those written since too. */
+    public function testLinksWrittenDuringTheRunAreFoundBeforeTheDeletion(): void
+    {
+        $post = $this->oldPost();
+        $other = $this->oldPost('Other');
+        $file = $this->attachFile($other, 'later.txt');
+        $this->makeOld($other->content);
+        $since = date('Y-m-d H:i:s', time() + 3600);
+        $checker = $this->checker();
+        $this->assertNull($checker->veto($post->content, $since));
+        $this->assertNull($checker->veto($other->content, $since));
+
+        $text = $this->createPost('See https://example.com/content/perma?id=' . $post->content->id);
+        $this->comment($text, 'and file-guid:' . $file->guid);
+
+        $this->assertSame('Referenced in post', $checker->veto($post->content, $since));
+        $this->assertSame('Referenced in comment', $checker->veto($other->content, $since));
+    }
+
+    /** An old text that gets the link by an edit, right before the deletion. */
+    public function testLinksAddedByAnEditAreFoundBeforeTheDeletion(): void
+    {
+        $post = $this->oldPost();
+        $old = $this->oldPost('Text without links');
+        $comment = $this->comment($old, 'Comment without links');
+        $second = $this->oldPost('Second');
+        $since = date('Y-m-d H:i:s', time() + 3600);
+        $checker = $this->checker();
+        $this->assertNull($checker->veto($post->content, $since));
+        $this->assertNull($checker->veto($second->content, $since));
+
+        $old = \humhub\modules\post\models\Post::findOne(['id' => $old->id]);
+        $old->message = 'Now see https://example.com/content/perma?id=' . $post->content->id;
+        $this->assertTrue($old->save());
+        $comment = \humhub\modules\comment\models\Comment::findOne(['id' => $comment->id]);
+        $comment->message = 'Now see https://example.com/content/perma?id=' . $second->content->id;
+        $this->assertTrue($comment->save());
+
+        $this->assertSame('Referenced in post', $checker->veto($post->content, $since));
+        $this->assertSame('Referenced in comment', $checker->veto($second->content, $since));
+    }
+
+    /** Links written one after the other without a space. */
+    public function testEveryLinkOfAListIsFound(): void
+    {
+        foreach ([',', ';', '|', '\\n', '&quot;,&quot;', '`'] as $separator) {
+            $post = $this->oldPost();
+            $this->createPost('/content/perma?id=999999' . $separator . '/content/perma?id=' . $post->content->id . $separator . '/x');
+            $this->assertSame('Referenced in post', $this->checker()->veto($post->content), $separator);
+        }
+    }
+
+    /** Long texts are read a few at a time: PHP has 128 MB by default. */
+    public function testLongTextsDoNotFillTheMemory(): void
+    {
+        $post = $this->oldPost();
+        $other = $this->createPost('Other');
+        $row = [str_repeat('Long text. ', 5800), $other->content->id, self::OLD, self::OLD];
+        for ($i = 0; $i < 12; $i++) {
+            Yii::$app->db->createCommand()->batchInsert('comment', ['message', 'content_id', 'created_at', 'updated_at'], array_fill(0, 50, $row))->execute();
+        }
+        unset($row);
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $this->assertNull($this->checker()->veto($post->content));
+        $this->assertLessThan(25, (memory_get_peak_usage() - $before) / 1048576);
+    }
+
+    /** A query that fails once does not keep every content of the run. */
+    public function testATransientErrorIsTriedAgain(): void
+    {
+        $failures = 1;
+        $index = new ReferenceIndex($this->module(), function () use (&$failures): bool {
+            if ($failures-- > 0) {
+                throw new \RuntimeException('Connection lost');
             }
-        };
 
-        $record->fakeUrl = 'https://example.com/s/team/post/post/view?pid=15&id=15&cguid=abc';
-        $this->assertSame('/s/team/post/post/view?pid=15&id=15', $pattern->invoke($checker, $record));
+            return false;
+        });
+        $this->assertNull($index->find(1, null, [], []));
 
-        $record->fakeUrl = 'https://example.com/index.php?r=post%2Fpost%2Fview&id=15';
-        $this->assertSame('ndex.php?r=post%2Fpost%2Fview&id=15', $pattern->invoke($checker, $record));
+        // One that stays is thrown, and not tried for each content.
+        $calls = 0;
+        $index = new ReferenceIndex($this->module(), function () use (&$calls): bool {
+            $calls++;
+            throw new \RuntimeException('Broken');
+        });
+        for ($i = 0; $i < 3; $i++) {
+            try {
+                $index->find(1, null, [], []);
+                $this->fail('No error');
+            } catch (\RuntimeException $e) {
+                $this->assertSame('Broken', $e->getMessage());
+            }
+        }
+        $this->assertSame(2, $calls);
+    }
 
-        $record->fakeUrl = 'https://example.com/s/team/post/post/view?id=150';
-        $this->assertNull($pattern->invoke($checker, $record));
+    /** Its own text, its own comments and many of both do not count; one more does. */
+    public function testOwnTextsNeverCount(): void
+    {
+        $post = $this->oldPost();
+        $link = 'https://example.com/content/perma?id=' . $post->content->id;
+        Yii::$app->db->createCommand()->update('post', ['message' => "$link $link"], ['id' => $post->id])->execute();
+        foreach (['a', 'b', 'c', 'd'] as $text) {
+            $this->comment($post, "$text $link");
+        }
+        $this->makeOld($post->content);
+        $this->assertNull($this->checker()->veto($post->content));
+
+        $this->comment($this->createPost('Another'), $link);
+        $this->assertSame('Referenced in comment', $this->checker()->veto($post->content));
+    }
+
+    /** A file whose GUID has another form (imported) is still searched. */
+    public function testFileWithAnUnusualGuid(): void
+    {
+        $post = $this->oldPost();
+        $file = $this->attachFile($post, 'imported.txt');
+        \humhub\modules\file\models\File::updateAll(['guid' => 'imported_file_77'], ['id' => $file->id]);
+        $this->assertNull($this->checker()->veto($post->content));
+
+        $this->createPost('See file-guid:imported_file_77');
+        $this->assertSame('Referenced in post', $this->checker()->veto($post->content));
+    }
+
+    /** More texts than are read at a time. */
+    public function testEveryTextIsRead(): void
+    {
+        $post = $this->oldPost();
+        $other = $this->createPost('Other');
+        $row = ['Text', $other->content->id, self::OLD, self::OLD];
+        $rows = array_fill(0, 1100, $row);
+        $rows[1050][0] = 'https://example.com/content/perma?id=' . $post->content->id;
+        Yii::$app->db->createCommand()->batchInsert('comment', ['message', 'content_id', 'created_at', 'updated_at'], $rows)->execute();
+
+        $this->assertSame('Referenced in comment', $this->checker()->veto($post->content));
     }
 
     /**

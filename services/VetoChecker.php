@@ -31,6 +31,9 @@ class VetoChecker
     /** @var array<string, bool> table => exists */
     private array $tables = [];
 
+    /** The links written in the texts of the platform; null until needed. */
+    private ?ReferenceIndex $references = null;
+
     public function __construct(Module $module)
     {
         $this->module = $module;
@@ -148,7 +151,7 @@ class VetoChecker
         if ($this->hasProtectedTopic($content)) {
             return 'Protected topic';
         }
-        $reference = $this->findReference($content, $record);
+        $reference = $this->findReference($content, $record, $since !== null);
         if ($reference !== null) {
             return 'Referenced in ' . $reference;
         }
@@ -206,55 +209,31 @@ class VetoChecker
     }
 
     /**
-     * Looks for links to the content (its permalink) or to its files (their
-     * GUID, as used by the rich text "file-guid:" links and the download
-     * URLs) in the text of other records, and for galleries that use one of
-     * its files as cover. A text match is enough: a false match keeps the
-     * content, which is the safe side.
+     * Looks for links to the content (its page, its permalink, the links to
+     * its comments) or to its files (their GUID, as used by the rich text
+     * "file-guid:" links and the download URLs) in the text of other
+     * records, and for galleries that use one of its files as cover. The
+     * links of all the texts are read once, see ReferenceIndex.
      *
+     * @param bool $fresh read also the texts written since the last call
      * @return string|null where the reference was found
      */
-    public function findReference(Content $content, ContentActiveRecord $record): ?string
+    public function findReference(Content $content, ContentActiveRecord $record, bool $fresh = false): ?string
     {
         $files = $this->files($content, $record);
-        // Permalinks with pretty URLs (/content/perma?id=5) and without
-        // (index.php?r=content%2Fperma&id=5).
-        // The link to a comment opens the space with contentId=5&commentId=7:
-        // what users then copy from the browser.
-        $patterns = ['perma?id=' . $content->id, 'perma&id=' . $content->id, 'contentId=' . $content->id];
-        $pagePattern = $this->pageUrlPattern($record);
-        if ($pagePattern !== null) {
-            $patterns[] = $pagePattern;
-            if (str_contains($pagePattern, '/')) {
-                // As written in a JSON column (pages made from a template).
-                $patterns[] = str_replace('/', '\\/', $pagePattern);
-            }
-        }
-        foreach ($files as $file) {
-            $patterns[] = (string)$file['guid'];
-        }
+        $guids = array_map('strval', array_column($files, 'guid'));
+        $standard = preg_grep('~^' . ReferenceIndex::GUID . '$~i', $guids);
+        // The content itself and its own comments do not count.
+        $own = ['comment' => (int)$content->id, $record::tableName() => (int)$record->getPrimaryKey()];
 
-        $hasComments = Comment::find()->where(['content_id' => $content->id])->exists();
-
-        foreach ($this->module->referenceColumns as $table => $column) {
-            if (!$this->tableExists($table, $column)) {
-                continue;
-            }
-            $condition = ['OR'];
-            foreach ($patterns as $pattern) {
-                $condition[] = ['like', $column, $pattern];
-            }
-            // The content itself and its own comments do not count.
-            $others = [];
-            if ($table === 'comment') {
-                $others = ['<>', 'content_id', $content->id];
-            } elseif ($table === $record::tableName()) {
-                $others = ['<>', 'id', $record->getPrimaryKey()];
-            }
-            if ((new Query())->from($table)->where($condition)->andWhere($others)->exists()
-                || ($hasComments && $this->hasLinkToComment($content, $table, $column, $others))) {
-                return $table;
-            }
+        $this->references ??= new ReferenceIndex($this->module, $this->tableExists(...));
+        if ($fresh) {
+            $this->references->update();
+        }
+        $found = $this->references->find((int)$content->id, $this->pageKey($record), $standard, $own)
+            ?? $this->findOtherGuids(array_diff($guids, $standard), $own);
+        if ($found !== null) {
+            return $found;
         }
 
         if ($files !== [] && $this->tableExists('gallery_gallery', 'thumb_file_id')) {
@@ -269,63 +248,53 @@ class VetoChecker
         return null;
     }
 
-    /**
-     * Looks for permalinks to the comments of the content
-     * (/comment/perma?id=7, or index.php?r=comment%2Fperma&id=7 without
-     * pretty URLs). The texts with such links are few: their ids are read
-     * here, rather than searching the text once for each comment.
-     *
-     * @param array $others condition that leaves out the content itself
-     */
-    private function hasLinkToComment(Content $content, string $table, string $column, array $others): bool
+    /** Forgets the links read before: a new run reads them again. */
+    public function reset(): void
     {
-        $texts = (new Query())->select([$column])->from($table)
-            ->where(['OR',
-                ['like', $column, 'comment/perma'],
-                ['like', $column, 'comment\\/perma'],
-                ['like', $column, 'comment%2Fperma'],
-            ])
-            ->andWhere($others);
-        foreach ($texts->batch(200) as $rows) {
-            preg_match_all('~comment(?:\\\\?/|%2F)perma(?:\?|&|&amp;)id=(\d+)~i', implode("\n", array_column($rows, $column)), $matches);
-            if ($matches[1] !== [] && Comment::find()
-                ->where(['content_id' => $content->id, 'id' => array_unique($matches[1])])
-                ->exists()) {
-                return true;
+        $this->references = null;
+    }
+
+    /**
+     * GUIDs that do not look like those of HumHub (imported files) are not
+     * recognised in a text: they are searched one by one.
+     */
+    private function findOtherGuids(array $guids, array $own): ?string
+    {
+        if ($guids === []) {
+            return null;
+        }
+        foreach ($this->module->referenceColumns as $table => $column) {
+            if (!$this->tableExists($table, $column)) {
+                continue;
+            }
+            $query = (new Query())->from($table)->where(['OR', ...array_map(static fn($guid) => ['like', $column, $guid], array_values($guids))]);
+            if (isset($own[$table])) {
+                $query->andWhere(['<>', $table === 'comment' ? 'content_id' : 'id', $own[$table]]);
+            }
+            if ($query->exists()) {
+                return $table;
             }
         }
 
-        return false;
+        return null;
     }
 
     /**
      * The link users copy from the browser is the URL of the page of the
      * record (/s/my-space/post/post/view?id=15, or
      * index.php?r=post%2Fpost%2Fview&id=15&cguid=... without pretty URLs),
-     * not the permalink. Returns the part of that URL that ends with the id
-     * and starts up to 30 characters before it: it holds the route and the
-     * id, and does not depend on the host, the script name or the
-     * parameters that follow.
+     * not the permalink. Null when that URL does not hold the id of the
+     * record.
      */
-    private function pageUrlPattern(ContentActiveRecord $record): ?string
+    private function pageKey(ContentActiveRecord $record): ?string
     {
         try {
-            $url = (string)$record->getUrl();
+            $key = ReferenceIndex::pageKey((string)$record->getUrl());
         } catch (\Throwable) {
             return null;
         }
-        $parts = parse_url($url);
-        $relative = ($parts['path'] ?? '') . (isset($parts['query']) ? '?' . $parts['query'] : '');
-        // The parameter id itself: ?id=15 or &id=15, followed by & or the
-        // end, not pid=15 or id=150.
-        $needle = 'id=' . $record->getPrimaryKey();
-        if (!preg_match('/[?&]' . preg_quote($needle, '/') . '(?=&|$)/', $relative, $match, PREG_OFFSET_CAPTURE)) {
-            return null;
-        }
-        $pos = $match[0][1] + 1;
-        $start = max(0, $pos - 30);
 
-        return substr($relative, $start, $pos - $start + strlen($needle));
+        return $key !== null && str_ends_with($key, '#' . $record->getPrimaryKey()) ? $key : null;
     }
 
     /**

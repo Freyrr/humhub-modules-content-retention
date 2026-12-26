@@ -89,12 +89,31 @@ class SpaceSettingsForm extends Model
         if (!$this->validate()) {
             return false;
         }
-        $settings = $this->module->settings->contentContainer($this->space);
-        $settings->set('retentionDays', (int)$this->retentionDays);
-        $settings->set('noticeDays', (int)$this->noticeDays);
-        $settings->set('contentTypes', implode(',', (array)$this->contentTypes));
+        // Only what differs from the platform is stored: a space that
+        // changes the age still follows the notice period of the platform.
+        $types = array_values((array)$this->contentTypes);
+        $allowed = $this->module->getContentTypes();
+        $this->store('retentionDays', (int)$this->retentionDays, (int)$this->retentionDays === $this->module->getRetentionDays());
+        $this->store('noticeDays', (int)$this->noticeDays, (int)$this->noticeDays === $this->module->getNoticeDays());
+        $this->store('contentTypes', implode(',', $types), array_diff($allowed, $types) === [] && array_diff($types, $allowed) === []);
+        Yii::info(sprintf(
+            'Content retention settings of space %d changed by user %s: %s',
+            $this->space->id,
+            Yii::$app->has('user') ? (string)Yii::$app->user->id : 'console',
+            json_encode($this->getAttributes()),
+        ), 'content-retention');
 
         return true;
+    }
+
+    private function store(string $name, int|string $value, bool $asPlatform): void
+    {
+        $settings = $this->module->settings->contentContainer($this->space);
+        if ($asPlatform) {
+            $settings->delete($name);
+        } else {
+            $settings->set($name, $value);
+        }
     }
 
     /**

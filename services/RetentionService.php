@@ -13,6 +13,7 @@ use humhub\modules\contentRetention\models\RetentionItem;
 use humhub\modules\contentRetention\models\RetentionRun;
 use humhub\modules\contentRetention\Module;
 use humhub\modules\contentRetention\notifications\ContentDue;
+use humhub\modules\contentRetention\notifications\DeletionSoon;
 use humhub\modules\notification\models\Notification;
 use humhub\modules\space\models\Membership;
 use humhub\modules\space\models\Space;
@@ -41,8 +42,21 @@ class RetentionService
     /** Returned by deleteItem() when the item or the content changed during the checks. */
     public const CHANGED = 'changed';
 
+    /** Settings of a space: when its administrators were last told about new content. */
+    private const TOLD_AT = 'toldAt';
+    /** Settings of a space: deletions up to this date were announced by a reminder. */
+    private const REMINDED_UNTIL = 'remindedUntil';
+    /** Seconds between two records of the space a run is working on. */
+    private const PROGRESS_INTERVAL = 60;
+
     private Module $module;
     private VetoChecker $vetoes;
+
+    /** When the run must stop, null outside a run. */
+    private ?int $deadline = null;
+    /** The space the run is working on, and when that was last recorded. */
+    private int $currentSpace = 0;
+    private int $progressAt = 0;
 
     public function __construct(Module $module, ?VetoChecker $vetoes = null)
     {
@@ -94,6 +108,9 @@ class RetentionService
                 }
             }
         };
+        $this->deadline = time() + max(1, $this->module->maxRunMinutes) * 60;
+        $this->progressAt = time();
+        $this->vetoes->reset();
         try {
             $run->save(false);
             $add($this->confirmDeleted());
@@ -109,18 +126,20 @@ class RetentionService
             $resume = (int)$this->module->settings->get('resumeAfterSpace', 0);
             usort($spaces, static fn(Space $a, Space $b) => [$a->id <= $resume, $a->id] <=> [$b->id <= $resume, $b->id]);
             $this->module->settings->delete('resumeAfterSpace');
+            $resume = null;
             $errors = [];
             foreach ($spaces as $i => $space) {
                 if ($this->module->getCurrentMode() !== $mode) {
                     Yii::warning('Content retention: the mode was changed during the run, which stops here.', 'content-retention');
                     break;
                 }
-                if ($budget <= 0) {
-                    $this->module->settings->set('resumeAfterSpace', $spaces[$i - 1]->id);
+                if ($i > 0 && ($budget <= 0 || $this->mustStop())) {
+                    $resume = $spaces[$i - 1]->id;
                     Yii::info('Content retention: ' . (count($spaces) - $i) . ' spaces wait for the next run.', 'content-retention');
                     break;
                 }
                 $counts['spaces']++;
+                $this->currentSpace = (int)$space->id;
                 // An error in one space must not stop the others.
                 try {
                     $rule = $this->module->getRule($space);
@@ -143,10 +162,25 @@ class RetentionService
                         $add($result);
                         $counts['notified'] += $this->notify($space);
                     }
+                    if ($mode === Module::MODE_DELETE) {
+                        $counts['notified'] += $this->remind($space);
+                    }
                 } catch (Throwable $e) {
                     Yii::error($e, 'content-retention');
                     $errors[] = $space->name . ': ' . get_class($e) . ': ' . $e->getMessage();
                 }
+            }
+            // The last space may have been cut short: it comes first next
+            // time, or it never would be finished.
+            $last = count($spaces) - 1;
+            if ($resume === null && $last > 0 && $this->currentSpace === (int)$spaces[$last]->id && ($budget <= 0 || $this->mustStop())) {
+                $resume = $spaces[$last - 1]->id;
+            }
+            // Also what mustStop() recorded: this run came to its end.
+            if ($resume !== null) {
+                $this->module->settings->set('resumeAfterSpace', $resume);
+            } else {
+                $this->module->settings->delete('resumeAfterSpace');
             }
             if ($errors !== []) {
                 $run->error = mb_substr(count($errors) . ' space(s) failed. ' . implode(' | ', $errors), 0, 2000);
@@ -159,6 +193,7 @@ class RetentionService
             $run->error = mb_substr(get_class($e) . ': ' . $e->getMessage(), 0, 2000);
             throw $e;
         } finally {
+            $this->deadline = null;
             try {
                 foreach (RetentionRun::COUNTERS as $name) {
                     $run->$name = (int)$counts[$name];
@@ -171,6 +206,25 @@ class RetentionService
             }
             $mutex->release(self::MUTEX);
         }
+    }
+
+    /**
+     * Whether the time of the run is over. Called for every content: once a
+     * minute it also records the space the run is working on, so that a run
+     * that is killed (memory, server restarted) does not make the next one
+     * start again from the same spaces.
+     */
+    private function mustStop(): bool
+    {
+        if ($this->deadline === null) {
+            return false;
+        }
+        if (time() - $this->progressAt >= self::PROGRESS_INTERVAL && $this->currentSpace > 0) {
+            $this->progressAt = time();
+            $this->module->settings->set('resumeAfterSpace', $this->currentSpace);
+        }
+
+        return time() >= $this->deadline;
     }
 
     /**
@@ -190,6 +244,8 @@ class RetentionService
         // Content kept by a check leaves the selection for a while: look
         // further, but not forever.
         $maxChecked = min($limit * 10, $maxChecked ?? PHP_INT_MAX);
+        // The notice period starts when the administrators are told.
+        $from = max(time(), $this->nextNotice($rule->space));
 
         while ($counts['listed'] < $limit && $counts['checked'] < $maxChecked) {
             $ids = $finder->findIds(min(50, $limit), $afterId);
@@ -197,6 +253,9 @@ class RetentionService
                 break;
             }
             foreach ($ids as $id) {
+                if ($this->mustStop()) {
+                    break 2;
+                }
                 $afterId = $id;
                 $counts['checked']++;
                 $content = Content::findOne(['id' => $id]);
@@ -217,7 +276,7 @@ class RetentionService
                     ContentCheck::remember($id, $veto, $this->module->recheckDays);
                     continue;
                 }
-                if ($this->listContent($content, $rule->noticeDays)) {
+                if ($this->listContent($content, $from + $rule->noticeDays * 86400)) {
                     $counts['listed']++;
                 }
                 if ($counts['listed'] >= $limit) {
@@ -229,12 +288,11 @@ class RetentionService
         return $counts;
     }
 
-    private function listContent(Content $content, int $noticeDays): bool
+    private function listContent(Content $content, int $deleteAfter): bool
     {
         if (RetentionItem::find()->where(['content_id' => $content->id, 'status' => RetentionItem::BLOCKING_STATUSES])->exists()) {
             return false;
         }
-        $now = time();
         $files = $this->files($content);
         $item = new RetentionItem([
             'content_id' => $content->id,
@@ -242,8 +300,8 @@ class RetentionService
             'object_id' => $content->object_id,
             'contentcontainer_id' => $content->contentcontainer_id,
             'status' => RetentionItem::STATUS_DUE,
-            'listed_at' => date('Y-m-d H:i:s', $now),
-            'delete_after' => date('Y-m-d H:i:s', $now + $noticeDays * 86400),
+            'listed_at' => date('Y-m-d H:i:s'),
+            'delete_after' => date('Y-m-d H:i:s', $deleteAfter),
             'files_count' => count($files),
             'files_size' => array_sum(array_map('intval', array_column($files, 'size'))),
         ]);
@@ -253,7 +311,10 @@ class RetentionService
 
     /**
      * Tells the administrators of a space about the content listed since the
-     * last notification. Returns 1 when a notification was sent.
+     * last notification, at most once in Module::$noticeIntervalDays: on a
+     * busy space content gets old every day. What is listed in between waits
+     * for the next notification, and its notice period starts then. Returns
+     * 1 when a notification was sent.
      */
     public function notify(Space $space): int
     {
@@ -267,7 +328,7 @@ class RetentionService
             return 0;
         }
         try {
-            if (!$this->hasAdminToTell($space)) {
+            if (!$this->hasAdminToTell($space) || $this->nextNotice($space) > time()) {
                 return 0;
             }
             // One notification per space: each one shows the current list,
@@ -287,8 +348,68 @@ class RetentionService
         // whole notice period.
         $date = date('Y-m-d H:i:s', time() + $this->module->getRule($space)->noticeDays * 86400);
         RetentionItem::updateAll(['delete_after' => $date], ['AND', ['id' => $ids], ['<', 'delete_after', $date]]);
+        $this->module->settings->contentContainer($space)->set(self::TOLD_AT, time());
 
         return 1;
+    }
+
+    /**
+     * When the administrators of a space may be told about new content
+     * again: now or earlier when they never were. Half a day less than the
+     * interval, because the daily run never starts at the same second.
+     */
+    private function nextNotice(Space $space): int
+    {
+        $told = (int)$this->module->settings->contentContainer($space)->get(self::TOLD_AT);
+
+        return $told === 0 ? 0 : $told + max(1, $this->module->noticeIntervalDays) * 86400 - 43200;
+    }
+
+    /**
+     * Reminds the administrators of a space of the content deleted in the
+     * next days. A reminder also stands for the deletions of the following
+     * days, so that there is at most one per Module::$noticeIntervalDays.
+     * The deletion does not depend on it: they were told when the content
+     * was listed. Returns 1 when a reminder was sent.
+     */
+    public function remind(Space $space): int
+    {
+        if ($this->module->reminderDays <= 0) {
+            return 0;
+        }
+        $settings = $this->module->settings->contentContainer($space);
+        $now = time();
+        $soon = RetentionItem::findListed((int)$space->contentcontainer_id)
+            ->andWhere(['status' => RetentionItem::STATUS_DUE])
+            ->andWhere(['NOT', ['notified_at' => null]])
+            ->andWhere(['>', 'delete_after', max(date('Y-m-d H:i:s', $now), (string)$settings->get(self::REMINDED_UNTIL, ''))])
+            ->andWhere(['<=', 'delete_after', date('Y-m-d H:i:s', $now + $this->module->reminderDays * 86400)]);
+        try {
+            if (!$soon->exists() || !static::adminQuery($space)->exists()) {
+                return 0;
+            }
+            Notification::deleteAll(['class' => DeletionSoon::class, 'source_class' => Space::class, 'source_pk' => $space->id]);
+            DeletionSoon::instance()
+                ->about($space)
+                ->sendBulk(static::adminQuery($space));
+        } catch (Throwable $e) {
+            // The next run tries again.
+            Yii::error($e, 'content-retention');
+
+            return 0;
+        }
+        $days = $this->module->reminderDays + max(1, $this->module->noticeIntervalDays) - 1;
+        $settings->set(self::REMINDED_UNTIL, date('Y-m-d H:i:s', $now + $days * 86400));
+
+        return 1;
+    }
+
+    /** The administrators are told again at the next run, whenever they were last told. */
+    private function tellAgain(Space $space): void
+    {
+        $settings = $this->module->settings->contentContainer($space);
+        $settings->delete(self::TOLD_AT);
+        $settings->delete(self::REMINDED_UNTIL);
     }
 
     /**
@@ -306,6 +427,7 @@ class RetentionService
             ['notified_at' => null],
             ['contentcontainer_id' => $space->contentcontainer_id, 'status' => RetentionItem::ACTIVE_STATUSES],
         );
+        $this->tellAgain($space);
         Yii::warning('Content retention: space ' . $space->id . ' has no active administrator; nothing is deleted there.', 'content-retention');
 
         return false;
@@ -421,7 +543,7 @@ class RetentionService
         }
 
         foreach ($items as $item) {
-            if ($this->module->getCurrentMode() !== Module::MODE_DELETE) {
+            if ($this->mustStop() || $this->module->getCurrentMode() !== Module::MODE_DELETE) {
                 break;
             }
             $status = $this->deleteItem($item, $rule);
@@ -710,6 +832,9 @@ class RetentionService
         foreach ($containers as $containerId) {
             $space = Space::findOne(['contentcontainer_id' => $containerId]);
             $days = $space !== null ? $this->module->getRule($space)->noticeDays : $this->module->getNoticeDays();
+            if ($space !== null) {
+                $this->tellAgain($space);
+            }
             $date = date('Y-m-d H:i:s', time() + $days * 86400);
             $count += RetentionItem::updateAll(
                 ['delete_after' => $date, 'notified_at' => null],

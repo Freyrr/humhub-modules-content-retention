@@ -212,7 +212,8 @@ for the HumHub Marketplace, without the development tools.
 4. **Listing.** An item with status `due` and `delete_after` = now + the
    notice period of the space. The content is not changed.
 5. **Notification.** After each run the administrators of each space with
-   newly listed content get one `ContentDue` notification (web and e-mail,
+   newly listed content get one `ContentDue` notification, at most once in
+   `Module::$noticeIntervalDays` (web and e-mail,
    category *Content due for deletion*), with the number of content and, in
    the mode that deletes, the first date, read from the list when it is
    shown. It replaces the earlier notification of the space, which would
@@ -220,7 +221,13 @@ for the HumHub Marketplace, without the development tools.
    only when the notification was sent: if it fails, the next run tries
    again, and the notification that comes late gives the whole notice
    period from then. Content the administrators were not told about is
-   never deleted.
+   never deleted. What is listed between two notifications waits for the
+   next one: its date already counts from there. `DeletionSoon` reminds them
+   `Module::$reminderDays` before a deletion; one reminder also stands for
+   the deletions of the following week. When they were last told and
+   reminded is in the settings of the space (`toldAt`, `remindedUntil`);
+   both are forgotten when the mode changes to the one that deletes and when
+   the space has no administrator.
 6. **Keeping.** A space administrator keeps an item (`saved`, with their
    id): the content is never listed again. *Allow again* turns it into
    `released`, and the rule may list it again with a new notice period.
@@ -255,6 +262,11 @@ administrators may have ignored a list that deleted nothing.
   run starts from the space after the one where this run stopped
   (`resumeAfterSpace`), so that on a platform with hundreds of spaces the
   first runs after the activation stay short and every space gets its turn.
+- A run stops after `Module::$maxRunMinutes` (45): the queue of HumHub ends a
+  job after an hour. Once a minute it records the space it is working on
+  (`resumeAfterSpace`), so that a run that is killed all the same does not
+  make the next one start again from the same spaces. A run without an end
+  is shown as a warning.
 - An error in one space is logged and recorded in the run (*N space(s)
   failed*, shown as a warning); the other spaces are handled anyway.
 - The log keeps the type, id, space, dates, outcome and size of the files,
@@ -312,6 +324,7 @@ User profiles, messenger conversations (not content), old file versions
 | A space chooses an age or notice period beyond the limits | Refused by the form; values written by hand are clamped. | `ConfigureFormTest::testSpaceFormStaysWithinTheLimits`, `CandidateFinderTest::testTheSpaceCannotGoBeyondTheLimits`, `AdminAccessCest::testSpaceSettingsStayWithinTheLimits` |
 | A space chooses a type the platform does not allow | Ignored. | `CandidateFinderTest::testContentTypesOfTheSpaceWithinTheAllowedOnes` |
 | A space has no own values | It follows the global defaults, also when they change. | `ConfigureFormTest::testSpaceFormUsesTheGlobalValuesUntilChanged` |
+| A space changes only one value | It still follows the global defaults for the others. | `ConfigureFormTest::testSpaceStoresOnlyWhatDiffersFromThePlatform` |
 | Global defaults outside the limits | Refused by the form. | `ConfigureFormTest::testTheDefaultsMustBeWithinTheLimits` |
 | Settings are changed | Apply from the next run; listed content keeps its date. Every change is logged at info level (category `content-retention`, with the id of the administrator and the new values). | `ConfigureFormTest::testSaveStoresTheSettingsAndChecksAgainWhatDependsOnThem` |
 
@@ -343,6 +356,22 @@ them in the text columns of `Module::$referenceColumns` (posts, comments,
 wiki revisions, messages of the Mail module, custom pages and their template
 elements) and in the cover of galleries.
 
+`ReferenceIndex` reads all those texts once per run and keeps the links in
+memory: the ids of contents and comments, the route and id of pages, the GUIDs
+of files. A search per content would read every text each time. Measured on
+HumHub 1.19.6 with 262,144 comments, a fifth of them with links: 4 to 7
+seconds and 10 MB once (about 100 bytes per linked target), then 2 to 4
+milliseconds per content; the search with `LIKE` took more than 10 seconds
+per content. Long texts are read a few at a time, for the 128 MB PHP has by
+default.
+
+Before each deletion the texts written *or edited* since are read too (0.7
+seconds in the same measure): edited rows are found by their `updated_at`, a
+table without it is read again as a whole up to 1000 rows. Everything is read
+again after 15 minutes. What can be missed is a link added in the last 15
+minutes by editing a text in place in a larger table without `updated_at`
+(for example more than 1000 elements of custom pages).
+
 | Case | What happens | Verified by |
 |---|---|---|
 | Another post links the page of the content or its permalink | Kept. | `testPostLinkedElsewhereIsNotListed`, `testReferenceMadeDuringTheNoticePeriodKeepsTheContent` |
@@ -351,16 +380,21 @@ elements) and in the cover of galleries.
 | Another record links a file of the content or of its comments | Kept. | `VetoCheckerTest::testReferencedByFileGuid`, `testReferencedByFileGuidOfOneOfItsComments` |
 | A private message or a custom page made from a template links it | Kept (the JSON form `\/` is searched too). | `VetoCheckerTest::testReferencedInAPrivateMessage`, `testReferencedInACustomPageMadeFromATemplate`, `testPageUrlIsFoundInJson` |
 | A file of the content is the cover of a gallery | Kept. | `VetoCheckerTest::testUsedAsGalleryCover` |
-| A link to `perma?id=12` and a content with id 123 | Kept: a false match only keeps content. | Module code (by design) |
+| A link to content 1599 and a content with id 15 | Not a reference: the whole id counts. | `VetoCheckerTest::testALinkToALongerIdIsNoReference` |
+| A link written while the run goes on | Found before the deletion. | `VetoCheckerTest::testLinksWrittenDuringTheRunAreFoundBeforeTheDeletion` |
+| A link added by editing an old text right before the deletion | Found. | `VetoCheckerTest::testLinksAddedByAnEditAreFoundBeforeTheDeletion` |
+| Reading the texts fails once | Tried again; an error that stays keeps every content. | `VetoCheckerTest::testATransientErrorIsTriedAgain` |
 | Link in a column the module does not search, in a document, an e-mail or outside HumHub | **Not found**: the link breaks. Add the column to `Module::$referenceColumns` if needed. | Limit |
 
 ### 4. Notice period
 
 | Case | What happens | Verified by |
 |---|---|---|
-| Content listed | The space administrators get a notification after each run with new content (web and e-mail by default); it replaces the earlier one of the space. The authors are not notified. | `testSpaceAdministratorsAreNotifiedOnce`, `testOneNotificationPerSpace`, `testNotificationTextAndLink` |
+| Content listed | The space administrators get a notification at the next run, at most once a week (web and e-mail by default); it replaces the earlier one of the space. The authors are not notified. | `testSpaceAdministratorsAreNotifiedOnce`, `testAdministratorsAreToldOnceAWeek`, `testOneNotificationPerSpace`, `testNotificationTextAndLink` |
+| The deletion is near | A reminder three days before, at most once a week, only in the mode that deletes. | `testReminderBeforeTheDeletion`, `testNoReminderWhenNothingIsDeleted` |
 | The page *Due for deletion* | In the space menu, for its administrators only (system administrators included). Members get 403. | `AdminAccessCest::testSpaceAdministratorSeesTheListAndKeepsContent`, `testSpaceMembersAndOtherUsersCannotOpenThePage`, `testThePageNeedsTheModuleInTheSpace` |
 | A space administrator keeps content | Status *kept by the space*, with their id; never listed again, never deleted. | `testKeptContentIsNeverListedAgain`, `AdminAccessCest::testSpaceAdministratorSeesTheListAndKeepsContent` |
+| Several content are chosen and kept together | Only those of the list of that space. | `AdminAccessCest::testSelectedContentIsKeptTogether` |
 | The administrator changes their mind | *Allow again*: the rule may list it again, with a new notice period. | `testKeepingCanBeWithdrawn` |
 | Text of private content | Shown only to administrators who may see it in HumHub; the administration lists show no text at all. | `ContentLabelTest`, `AdminAccessCest::testPrivateContentIsNotReadableInThePreview`, `testSpacesTabShowsNoContent` |
 | Mode *List only* | Nothing is ever deleted. | `testListModeNeverDeletes` |
@@ -388,6 +422,9 @@ elements) and in the cover of galleries.
 | The mode is changed during a run | The run stops at the next content. | `testARunStopsWhenTheModeIsChanged` |
 | Two runs at the same time | The second one does nothing (mutex). | Module code |
 | Many spaces, much old content (first run after the activation) | At most `Module::$maxChecksPerRun` checks per run in all the spaces; the next run goes on from where this one stopped. | `testChecksOfARunAreLimitedForAllTheSpacesTogether` |
+| A run takes too long | It stops after 45 minutes; the next one goes on from there. | `testARunStopsWhenItsTimeIsOver` |
+| The last space is cut short | It comes first at the next run. | `testTheLastSpaceIsFirstWhenItWasCutShort` |
+| A run is killed | The next one goes on after the space it was working on; the administration page warns. | `testAnInterruptedRunIsContinuedAndShown` |
 | An unexpected error in one space | Logged and shown as a failed run; the other spaces are handled. | `testErrorInOneSpaceDoesNotStopTheOthers` |
 
 ### 6. Life of the module

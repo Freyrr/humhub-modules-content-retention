@@ -101,6 +101,12 @@ class Statistics
         if ($last !== null && $last->error !== null) {
             $warnings[] = Yii::t('ContentRetentionModule.base', 'The last run failed: {error}', ['error' => $last->error]);
         }
+        if ($last !== null && $last->finished_at === null
+            && strtotime($last->started_at) < time() - 2 * max(1, $this->module->maxRunMinutes) * 60) {
+            $warnings[] = Yii::t('ContentRetentionModule.base', 'The run of {date} was interrupted before its end. The next run goes on with the other spaces. If it happens again, check the log of the queue worker.', [
+                'date' => Yii::$app->formatter->asDatetime($last->started_at),
+            ]);
+        }
         $duration = $last?->getDuration();
         if ($duration !== null && $duration > $this->module->slowRunMinutes * 60) {
             $warnings[] = Yii::t('ContentRetentionModule.base', 'The last run took {minutes} minutes. Lower "Most content handled per space and daily run" or the number of reference columns, or run it at a quieter time.', [

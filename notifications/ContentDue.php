@@ -70,7 +70,7 @@ class ContentDue extends BaseNotification
         return $this->message(true);
     }
 
-    private function message(bool $html): string
+    protected function message(bool $html): string
     {
         $space = $this->source instanceof Space ? $this->source : null;
         $name = $space !== null ? $space->getDisplayName() : '';
