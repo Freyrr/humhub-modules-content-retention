@@ -1,6 +1,6 @@
 {
     "id": "content-retention",
-    "version": "1.2.0",
+    "version": "1.1.4",
     "name": "Content Retention",
     "description": "Lists old content of a space as due for deletion. Space administrators keep what should stay; the rest is deleted the normal way after a notice period, within limits set by the platform administrators.",
     "humhub": {

@@ -1,7 +1,7 @@
 Changelog
 =========
 
-1.2.0 (December 26, 2026)
+1.1.4 (December 26, 2026)
 ------------------
 - Enh: the links written in the texts of the platform are read once per run instead of once per content. With 260,000 comments a check takes a few milliseconds instead of seconds.
 - Enh: a run stops after 45 minutes (`Module::$maxRunMinutes`), before HumHub ends the job, and the next one goes on from there; an interrupted run is shown as a warning and no longer makes the next one start again from the first spaces.
@@ -11,7 +11,7 @@ Changelog
 - Fix: old content was kept because of a link to a content with a longer id that starts the same way (15 and 1599).
 - Fix: a space that changed one setting no longer followed the platform for the others. Only what differs from the platform is stored now.
 
-Update from 1.1.x: no change of the database. The list, the decisions, the
+Update from 1.1.0-1.1.3: no change of the database. The list, the decisions, the
 settings and the dates are kept. A space that saved its settings before keeps
 all the values stored then; saving them again leaves out those equal to the
 platform. Content kept because of a wrong match is checked again within
