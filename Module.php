@@ -34,7 +34,8 @@ use yii\helpers\Url;
  *
  * Space settings (space administrators), stored per space, within the
  * global limits: retentionDays, noticeDays, contentTypes. A missing value
- * means the global default.
+ * means the global default. alwaysOwn: store the values also when they equal
+ * the global default, so that they stay when it changes.
  */
 class Module extends ContentContainerModule
 {
@@ -132,6 +133,14 @@ class Module extends ContentContainerModule
      * 0: no reminder.
      */
     public int $reminderDays = 3;
+
+    /**
+     * While a run deletes, the texts are searched for links added by an
+     * edit at most once in this many seconds: on a large platform each
+     * search takes a while. New texts are read before every deletion. 0:
+     * edited texts too.
+     */
+    public int $editedTextsSeconds = 10;
 
     /** A run longer than this many minutes is shown as a warning. */
     public int $slowRunMinutes = 30;

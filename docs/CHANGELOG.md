@@ -1,6 +1,15 @@
 Changelog
 =========
 
+1.1.5 (December 30, 2026)
+------------------
+- Enh: a space can choose to always use its values, also when those of the platform change (off by default).
+- Enh: while a run deletes, edited texts are searched for new links at most every 10 seconds (`Module::$editedTextsSeconds`) instead of before each deletion, which took long on large platforms. New texts are still read before each deletion.
+
+Update from an earlier version: no change of the database. For a space that
+saved its settings with version 1.1.3 or earlier the new choice is already
+on, as all its values were stored then; the space can turn it off.
+
 1.1.4 (December 26, 2026)
 ------------------
 - Enh: the links written in the texts of the platform are read once per run instead of once per content. With 260,000 comments a check takes a few milliseconds instead of seconds.

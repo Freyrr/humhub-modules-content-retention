@@ -22,12 +22,12 @@ $days = ['inputTemplate' => '<div class="input-group cr-days">{input}<span class
     <?= $form->isCustomized()
         ? Yii::t('ContentRetentionModule.base', 'This space uses its own values. Changes apply from the next daily run; content already listed keeps its date.')
         : Yii::t('ContentRetentionModule.base', 'This space uses the values of the administrators of the platform. Changes apply from the next daily run; content already listed keeps its date.') ?>
-    <?= Yii::t('ContentRetentionModule.base', 'A value equal to the one of the platform follows it when it changes.') ?>
 </p>
 <?php $activeForm = ActiveForm::begin(['id' => 'content-retention-space-settings', 'action' => $space->createUrl('/content-retention/space/settings'), 'acknowledge' => true]) ?>
 <?= $activeForm->field($form, 'retentionDays', $days)->input('number') ?>
 <?= $activeForm->field($form, 'noticeDays', $days)->input('number') ?>
 <?= $activeForm->field($form, 'contentTypes')->checkboxList($form->contentTypeOptions(), ['class' => 'cr-types']) ?>
+<?= $activeForm->field($form, 'alwaysOwn')->checkbox() ?>
 <div class="d-flex flex-wrap align-items-center gap-2">
     <?= Button::save()->submit() ?>
     <?php if ($form->isCustomized()): ?>

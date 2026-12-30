@@ -233,6 +233,61 @@ class ConfigureFormTest extends RetentionTestCase
         $this->assertFalse((new SpaceSettingsForm($this->module(), $space))->isCustomized());
     }
 
+    /** A space that chose so keeps its values, also those equal to the platform. */
+    public function testSpaceCanAlwaysUseItsValues(): void
+    {
+        $space = $this->space();
+        $platform = $this->module()->settings;
+        $form = new SpaceSettingsForm($this->module(), $space);
+        $this->assertFalse($form->alwaysOwn);
+        $form->alwaysOwn = '1';
+        $this->assertTrue($form->save(), json_encode($form->getErrors()));
+        $this->assertTrue((new SpaceSettingsForm($this->module(), $space))->isCustomized());
+
+        $platform->set('retentionDays', 200);
+        $platform->set('noticeDays', 60);
+        $platform->set('contentTypes', Post::class . ',humhub\\modules\\some\\models\\Other');
+        $rule = $this->module()->getRule($space);
+        $this->assertSame([365, 30, [Post::class]], [$rule->retentionDays, $rule->noticeDays, $rule->contentTypes]);
+        // The limits still apply.
+        $platform->set('maxRetentionDays', 300);
+        $this->assertSame(300, $this->module()->getRule($space)->retentionDays);
+        $platform->set('maxRetentionDays', 0);
+
+        // Turned off: what equals the platform follows it again.
+        $form = new SpaceSettingsForm($this->module(), $space);
+        $this->assertTrue($form->alwaysOwn);
+        $form->alwaysOwn = '0';
+        $form->noticeDays = 60;
+        $this->assertTrue($form->save());
+        $platform->set('noticeDays', 70);
+        $this->assertSame([365, 70], [$this->module()->getRule($space)->retentionDays, $this->module()->getRule($space)->noticeDays]);
+        $this->assertFalse((new SpaceSettingsForm($this->module(), $space))->alwaysOwn);
+
+        // Back to the platform: nothing is left.
+        $form->alwaysOwn = '1';
+        $form->save();
+        $form->reset();
+        $form = new SpaceSettingsForm($this->module(), $space);
+        $this->assertFalse($form->alwaysOwn);
+        $this->assertFalse($form->isCustomized());
+    }
+
+    /** Version 1.1.3 stored every value: the space goes on keeping them when it saves again. */
+    public function testValuesStoredByAnEarlierVersionStay(): void
+    {
+        $space = $this->space();
+        $settings = $this->module()->settings->contentContainer($space);
+        foreach (['retentionDays' => 365, 'noticeDays' => 30, 'contentTypes' => Post::class] as $name => $value) {
+            $settings->set($name, $value);
+        }
+        $form = new SpaceSettingsForm($this->module(), $space);
+        $this->assertTrue($form->alwaysOwn);
+        $this->assertTrue($form->save());
+        $this->module()->settings->set('retentionDays', 200);
+        $this->assertSame(365, $this->module()->getRule($space)->retentionDays);
+    }
+
     public function testSpaceFormStaysWithinTheLimits(): void
     {
         $this->module()->settings->set('minRetentionDays', 180);

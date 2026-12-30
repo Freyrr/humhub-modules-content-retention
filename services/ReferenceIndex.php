@@ -22,7 +22,8 @@ use yii\db\Query;
  * link to content 15.
  *
  * The texts change while a run goes on: update() adds what was written or
- * edited since, and everything is read again after MAX_AGE seconds.
+ * edited since (edited: at most every Module::$editedTextsSeconds), and
+ * everything is read again after MAX_AGE seconds.
  */
 class ReferenceIndex
 {
@@ -61,8 +62,9 @@ class ReferenceIndex
     private array $tables = [];
     /** @var array<string, int> table => last id read; only tables with an integer key */
     private array $lastIds = [];
-    /** @var array<string, int> table => when it was last read */
+    /** @var array<string, int> table => when its edited texts were last searched: start and end */
     private array $readAt = [];
+    private array $doneAt = [];
     /** @var array<string, int> table => rows read */
     private array $rows = [];
     private ?int $builtAt = null;
@@ -176,7 +178,7 @@ class ReferenceIndex
     {
         $this->builtAt = null;
         $this->contents = $this->pages = $this->files = $this->comments = [];
-        $this->tables = $this->lastIds = $this->readAt = $this->rows = [];
+        $this->tables = $this->lastIds = $this->readAt = $this->doneAt = $this->rows = [];
         foreach ($this->module->referenceColumns as $table => $column) {
             if (($this->exists)($table, $column)) {
                 $this->tables[] = $table;
@@ -193,6 +195,9 @@ class ReferenceIndex
      * a table without it is read again from the start when it is small
      * (custom pages), and waits for MAX_AGE when it is not (the wiki, where
      * an edit adds a revision).
+     *
+     * There is no index on updated_at: finding the edited rows reads the
+     * whole table, so it is not done for each deletion of a run.
      */
     private function read(string $table): void
     {
@@ -200,18 +205,24 @@ class ReferenceIndex
         $key = count($schema->primaryKey) === 1 && $schema->getColumn($schema->primaryKey[0])->phpType === 'integer'
             ? $schema->primaryKey[0] : null;
         $first = !isset($this->readAt[$table]);
+        $all = $first || time() - $this->doneAt[$table] >= $this->module->editedTextsSeconds;
         // The rows written while this one reads, or by a server whose clock
         // is late, or committed late, are read again the next time.
         $since = date('Y-m-d H:i:s', ($this->readAt[$table] ?? 0) - self::OVERLAP);
-        $this->readAt[$table] = time();
+        if ($all) {
+            $this->readAt[$table] = time();
+        }
         $edited = in_array($schema->getColumn('updated_at')?->type, ['datetime', 'timestamp'], true);
-        if ($first || (!$edited && $this->rows[$table] <= self::SMALL)) {
+        if ($first || ($all && !$edited && $this->rows[$table] <= self::SMALL)) {
             $this->rows[$table] = $this->readRows($table, $key);
         } elseif ($key !== null) {
             $this->rows[$table] += $this->readRows($table, $key, ['>', $key, $this->lastIds[$table]]);
         }
-        if (!$first && $edited) {
+        if ($all && !$first && $edited) {
             $this->readRows($table, $key, ['>=', 'updated_at', $since]);
+        }
+        if ($all) {
+            $this->doneAt[$table] = time();
         }
     }
 

@@ -324,6 +324,7 @@ User profiles, messenger conversations (not content), old file versions
 | A space chooses an age or notice period beyond the limits | Refused by the form; values written by hand are clamped. | `ConfigureFormTest::testSpaceFormStaysWithinTheLimits`, `CandidateFinderTest::testTheSpaceCannotGoBeyondTheLimits`, `AdminAccessCest::testSpaceSettingsStayWithinTheLimits` |
 | A space chooses a type the platform does not allow | Ignored. | `CandidateFinderTest::testContentTypesOfTheSpaceWithinTheAllowedOnes` |
 | A space has no own values | It follows the global defaults, also when they change. | `ConfigureFormTest::testSpaceFormUsesTheGlobalValuesUntilChanged` |
+| A space chooses to always use its values | All of them are stored and stay when the platform changes, within its limits. Also for the values stored by version 1.1.3 or earlier. | `ConfigureFormTest::testSpaceCanAlwaysUseItsValues`, `testValuesStoredByAnEarlierVersionStay` |
 | A space changes only one value | It still follows the global defaults for the others. | `ConfigureFormTest::testSpaceStoresOnlyWhatDiffersFromThePlatform` |
 | Global defaults outside the limits | Refused by the form. | `ConfigureFormTest::testTheDefaultsMustBeWithinTheLimits` |
 | Settings are changed | Apply from the next run; listed content keeps its date. Every change is logged at info level (category `content-retention`, with the id of the administrator and the new values). | `ConfigureFormTest::testSaveStoresTheSettingsAndChecksAgainWhatDependsOnThem` |
@@ -365,11 +366,18 @@ milliseconds per content; the search with `LIKE` took more than 10 seconds
 per content. Long texts are read a few at a time, for the 128 MB PHP has by
 default.
 
-Before each deletion the texts written *or edited* since are read too (0.7
-seconds in the same measure): edited rows are found by their `updated_at`, a
-table without it is read again as a whole up to 1000 rows. Everything is read
-again after 15 minutes. What can be missed is a link added in the last 15
-minutes by editing a text in place in a larger table without `updated_at`
+Before each deletion the texts written since are read too. Those *edited*
+since are searched at most every 10 seconds (`Module::$editedTextsSeconds`),
+because there is no index on `updated_at` and the search reads the whole
+table; a table without `updated_at` is read again as a whole up to 1000 rows.
+Measured with 1,048,576 comments: 16 seconds and 41 MB for the first reading,
+1.7 seconds for a search of the edited texts, about 8 milliseconds per
+deletion on average with the interval of 10 seconds. A link added by an edit
+in the seconds between two searches can be missed; 0 closes that gap, at the
+price of a search per deletion.
+
+Everything is read again after 15 minutes. What can also be missed is a link
+added in the last 15 minutes by editing a text in place in a larger table without `updated_at`
 (for example more than 1000 elements of custom pages).
 
 | Case | What happens | Verified by |
@@ -382,7 +390,7 @@ minutes by editing a text in place in a larger table without `updated_at`
 | A file of the content is the cover of a gallery | Kept. | `VetoCheckerTest::testUsedAsGalleryCover` |
 | A link to content 1599 and a content with id 15 | Not a reference: the whole id counts. | `VetoCheckerTest::testALinkToALongerIdIsNoReference` |
 | A link written while the run goes on | Found before the deletion. | `VetoCheckerTest::testLinksWrittenDuringTheRunAreFoundBeforeTheDeletion` |
-| A link added by editing an old text right before the deletion | Found. | `VetoCheckerTest::testLinksAddedByAnEditAreFoundBeforeTheDeletion` |
+| A link added by editing an old text right before the deletion | Found, unless it was added in the last 10 seconds (see above). | `VetoCheckerTest::testLinksAddedByAnEditAreFoundBeforeTheDeletion` |
 | Reading the texts fails once | Tried again; an error that stays keeps every content. | `VetoCheckerTest::testATransientErrorIsTriedAgain` |
 | Link in a column the module does not search, in a document, an e-mail or outside HumHub | **Not found**: the link breaks. Add the column to `Module::$referenceColumns` if needed. | Limit |
 

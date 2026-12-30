@@ -62,8 +62,9 @@ administrators choose the age, the notice period and the content types,
 within the limits above. Until they change them, the space follows the
 global defaults, also when these change. A value equal to the one of the
 platform follows it too: a space that changes only the age still follows
-the notice period and the content types. *Use the values of the platform*
-goes back to the defaults.
+the notice period and the content types. With *Always use these values* the
+space keeps all its values when the platform changes, within the limits of
+the platform. *Use the values of the platform* goes back to the defaults.
 
 A change applies from the next daily run; content already listed keeps its
 date.
@@ -164,6 +165,7 @@ Set in the configuration of the module (`common.php`):
 | `noticeIntervalDays` | 7 | The administrators of a space are told about newly listed content at most once in this many days. 1: every day. |
 | `reminderDays` | 3 | They are reminded this many days before the deletion, at most once per `noticeIntervalDays`. 0: no reminder. |
 | `maxRunMinutes` | 45 | A run stops after this many minutes and the next one goes on from there. Keep it below `longRunningJobTtr` of the queue module of HumHub (one hour). |
+| `editedTextsSeconds` | 10 | While a run deletes, edited texts are searched for new links at most once in this many seconds. 0: before each deletion (slow on a large platform). |
 | `slowRunMinutes` | 30 | A run longer than this is shown as a warning. |
 | `maxChecksPerRun` | 5000 | Content checked by a run in all the spaces together. When it is reached, the next run goes on from the space where this one stopped. |
 | `minHoursBetweenRuns` | 20 | A daily job queued less than this many hours after the last daily run is skipped (jobs left in a queue that was stuck). |

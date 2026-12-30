@@ -49,7 +49,7 @@ class AdminAccessCest
             $module->settings->delete($name);
         }
         foreach (Space::find()->all() as $space) {
-            foreach (['retentionDays', 'noticeDays', 'contentTypes', 'toldAt', 'remindedUntil'] as $name) {
+            foreach (['retentionDays', 'noticeDays', 'contentTypes', 'alwaysOwn', 'toldAt', 'remindedUntil'] as $name) {
                 $module->settings->contentContainer($space)->delete($name);
             }
         }
@@ -335,6 +335,15 @@ class AdminAccessCest
             'SpaceSettingsForm[noticeDays]' => 30,
         ]);
         $this->check($this->module()->getRule(Space::findOne(['id' => 2]))->retentionDays === 250, 'Saved');
+
+        // The choice to keep the values, on the page and saved.
+        $I->amOnRoute('/content-retention/space/settings', ['cguid' => $space->guid]);
+        $I->dontSeeCheckboxIsChecked('#spacesettingsform-alwaysown');
+        $I->checkOption('#spacesettingsform-alwaysown');
+        $I->submitForm('#content-retention-space-settings', []);
+        $I->amOnRoute('/content-retention/space/settings', ['cguid' => $space->guid]);
+        $I->seeCheckboxIsChecked('#spacesettingsform-alwaysown');
+        $this->check((int)$this->module()->settings->contentContainer($space)->get('noticeDays') === 30, 'Every value is stored');
     }
 
     private function check(bool $condition, string $message): void

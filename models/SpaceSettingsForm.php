@@ -21,6 +21,10 @@ class SpaceSettingsForm extends Model
     public $retentionDays;
     public $noticeDays;
     public $contentTypes;
+    /** Keep these values also when those of the platform change. */
+    public $alwaysOwn;
+
+    private const VALUES = ['retentionDays', 'noticeDays', 'contentTypes'];
 
     public function __construct(private readonly Module $module, private readonly Space $space, $config = [])
     {
@@ -34,6 +38,10 @@ class SpaceSettingsForm extends Model
         $this->retentionDays = $rule->retentionDays;
         $this->noticeDays = $rule->noticeDays;
         $this->contentTypes = $rule->contentTypes;
+        // Up to version 1.1.3 every value was stored: those spaces already
+        // keep their values, and still do when the form is saved again.
+        $settings = $this->module->settings->contentContainer($this->space);
+        $this->alwaysOwn = (bool)($settings->get('alwaysOwn') ?? (count($this->ownValues()) === count(self::VALUES)));
     }
 
     public function rules()
@@ -44,6 +52,7 @@ class SpaceSettingsForm extends Model
             [['retentionDays', 'noticeDays'], 'required'],
             ['retentionDays', 'integer', 'min' => $this->module->getMinRetentionDays(), 'max' => $max > 0 ? $max : Module::MAX_DAYS],
             ['noticeDays', 'integer', 'min' => $this->module->getMinNoticeDays(), 'max' => 3650],
+            ['alwaysOwn', 'boolean'],
             ['contentTypes', 'filter', 'filter' => static fn($value) => is_array($value) ? array_values(array_filter($value, 'is_string')) : []],
             ['contentTypes', 'each', 'rule' => ['in', 'range' => array_keys($this->contentTypeOptions())]],
         ];
@@ -55,6 +64,7 @@ class SpaceSettingsForm extends Model
             'retentionDays' => Yii::t('ContentRetentionModule.base', 'Age at which content is listed'),
             'noticeDays' => Yii::t('ContentRetentionModule.base', 'Notice period before the deletion'),
             'contentTypes' => Yii::t('ContentRetentionModule.base', 'Content types'),
+            'alwaysOwn' => Yii::t('ContentRetentionModule.base', 'Always use these values, also when those of the platform change'),
         ];
     }
 
@@ -67,6 +77,7 @@ class SpaceSettingsForm extends Model
                 ? Yii::t('ContentRetentionModule.base', 'From {min} to {max} days, set by the administrators of the platform.', ['min' => $this->module->getMinRetentionDays(), 'max' => $max])
                 : Yii::t('ContentRetentionModule.base', 'At least {min} days, set by the administrators of the platform.', ['min' => $this->module->getMinRetentionDays()]),
             'noticeDays' => Yii::t('ContentRetentionModule.base', 'At least {min} days. Listed content stays visible during this time.', ['min' => $this->module->getMinNoticeDays()]),
+            'alwaysOwn' => Yii::t('ContentRetentionModule.base', 'Otherwise a value equal to the one of the platform follows it when it changes. The limits of the platform always apply.'),
         ];
     }
 
@@ -91,11 +102,14 @@ class SpaceSettingsForm extends Model
         }
         // Only what differs from the platform is stored: a space that
         // changes the age still follows the notice period of the platform.
+        // Unless it chose to keep its values: then all of them are.
+        $always = (bool)$this->alwaysOwn;
         $types = array_values((array)$this->contentTypes);
         $allowed = $this->module->getContentTypes();
-        $this->store('retentionDays', (int)$this->retentionDays, (int)$this->retentionDays === $this->module->getRetentionDays());
-        $this->store('noticeDays', (int)$this->noticeDays, (int)$this->noticeDays === $this->module->getNoticeDays());
-        $this->store('contentTypes', implode(',', $types), array_diff($allowed, $types) === [] && array_diff($types, $allowed) === []);
+        $this->store('retentionDays', (int)$this->retentionDays, !$always && (int)$this->retentionDays === $this->module->getRetentionDays());
+        $this->store('noticeDays', (int)$this->noticeDays, !$always && (int)$this->noticeDays === $this->module->getNoticeDays());
+        $this->store('contentTypes', implode(',', $types), !$always && array_diff($allowed, $types) === [] && array_diff($types, $allowed) === []);
+        $this->store('alwaysOwn', (int)$always, $this->ownValues() === []);
         Yii::info(sprintf(
             'Content retention settings of space %d changed by user %s: %s',
             $this->space->id,
@@ -123,7 +137,7 @@ class SpaceSettingsForm extends Model
     public function reset(): void
     {
         $settings = $this->module->settings->contentContainer($this->space);
-        foreach (['retentionDays', 'noticeDays', 'contentTypes'] as $name) {
+        foreach ([...self::VALUES, 'alwaysOwn'] as $name) {
             $settings->delete($name);
         }
     }
@@ -131,13 +145,14 @@ class SpaceSettingsForm extends Model
     /** Whether the space uses its own values. */
     public function isCustomized(): bool
     {
-        $settings = $this->module->settings->contentContainer($this->space);
-        foreach (['retentionDays', 'noticeDays', 'contentTypes'] as $name) {
-            if ($settings->get($name) !== null) {
-                return true;
-            }
-        }
+        return $this->ownValues() !== [];
+    }
 
-        return false;
+    /** @return string[] names of the values stored for the space */
+    private function ownValues(): array
+    {
+        $settings = $this->module->settings->contentContainer($this->space);
+
+        return array_filter(self::VALUES, static fn(string $name) => $settings->get($name) !== null);
     }
 }

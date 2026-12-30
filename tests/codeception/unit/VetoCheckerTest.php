@@ -391,6 +391,7 @@ class VetoCheckerTest extends RetentionTestCase
         $second = $this->oldPost('Second');
         $since = date('Y-m-d H:i:s', time() + 3600);
         $checker = $this->checker();
+        $this->module()->editedTextsSeconds = 2;
         $this->assertNull($checker->veto($post->content, $since));
         $this->assertNull($checker->veto($second->content, $since));
 
@@ -401,8 +402,21 @@ class VetoCheckerTest extends RetentionTestCase
         $comment->message = 'Now see https://example.com/content/perma?id=' . $second->content->id;
         $this->assertTrue($comment->save());
 
-        $this->assertSame('Referenced in post', $checker->veto($post->content, $since));
-        $this->assertSame('Referenced in comment', $checker->veto($second->content, $since));
+        try {
+            // Not for each deletion, but again after the interval.
+            sleep(3);
+            $this->assertSame('Referenced in post', $checker->veto($post->content, $since));
+            $this->assertSame('Referenced in comment', $checker->veto($second->content, $since));
+
+            // New texts are read each time, whatever the interval.
+            $this->module()->editedTextsSeconds = 3600;
+            $third = $this->oldPost('Third');
+            $this->assertNull($checker->veto($third->content, $since));
+            $this->createPost('See https://example.com/content/perma?id=' . $third->content->id);
+            $this->assertSame('Referenced in post', $checker->veto($third->content, $since));
+        } finally {
+            $this->module()->editedTextsSeconds = 10;
+        }
     }
 
     /** Links written one after the other without a space. */

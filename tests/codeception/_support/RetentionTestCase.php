@@ -35,7 +35,7 @@ abstract class RetentionTestCase extends HumHubDbTestCase
         'ageBasis', 'contentTypes', 'excludeArchived', 'protectedTopics', 'maxPerRun', 'logRetentionDays'];
 
     /** Settings of a space. */
-    protected const SPACE_SETTINGS = ['retentionDays', 'noticeDays', 'contentTypes', 'toldAt', 'remindedUntil'];
+    protected const SPACE_SETTINGS = ['retentionDays', 'noticeDays', 'contentTypes', 'alwaysOwn', 'toldAt', 'remindedUntil'];
 
     protected function _before()
     {
